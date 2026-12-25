@@ -1,36 +1,46 @@
 <!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script) -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-# Systems speed: CigarScript beside Rust, C, C++ and Zig, first run
+# Systems speed: CigarScript beside Rust, C, C++ and Zig
 
-The same sixteen programs in CigarScript, Rust, C, C++ and Zig, on one machine, every output checked, every metric of otmof-ops/cigar-script#49 that could be measured, measured. This is the **first column**: CigarScript as it compiles today, before declared types reach the back end. It is meant to be run again when they have.
+The same sixteen programs in CigarScript, Rust, C, C++ and Zig, on one machine, every output checked, and every metric of otmof-ops/cigar-script#49 that could be measured, measured. A metric where CigarScript loses stays in its table, with what it comes from and the issue that holds it.
 
-Every number below is made by a named part of `bench/systems/run.py` from the rows in `bench/systems/results/before/rows.jsonl`, and `bench/systems/check.py` recomputes each of them and this whole page. `bench/systems/SPEC.md` says what is compared, why it is fair, and how each number is defined. A metric where CigarScript loses stays in its table, with what it comes from.
+Every number below is made by a named part of `bench/systems/run.py` from the rows of one run, and `bench/systems/check.py` computes each of them, and this whole page, again. `bench/systems/SPEC.md` says what is compared, why it is fair, and how each number is defined.
+
+## How to read this
+
+- **All five compile ahead of time, and they do not make the same kind of program.** gcc, g++, rustc and zig turn the whole program into machine code. cigcompile writes cig's runtime with the program after it: the program's bytecode, and beside it machine code for the loops, and the functions on numbers alone, that it judges faster as machine code. Everything else runs on the runtime's virtual machine. So a CigarScript program is at once a compiled program and an interpreted one, and for each program the `native` table says how much of it is which.
+- **What the runtime carries** is cig itself: the virtual machine, the standard library (JSON, regular expressions, hashing, files, processes), and the kernel that journals a burn and can roll it back. Every program has all of it whether it uses it or not, which is what the size, start-up and memory tables show.
+- **Instructions before milliseconds.** Wall time is given for everything, and so is the count of machine instructions the program ran in user mode on one core. The count repeats from run to run and does not care what else the machine is doing; a time does. Every ratio is printed as *wall time / instructions*, and the means are of instructions.
+- **Two CigarScript columns.** `CigarScript` is the program as it is written, at `strength full` with every type. `CigarScript, types off` is the same file with its written types taken off by a script. The second is there for one purpose: the ratio of the two is what the written types do.
+- **Two sizes.** Every side runs the `small` size; the four systems languages also run a `full` size, where C takes about a second. A ratio with CigarScript in it is always at `small`.
+- **A loss is named.** Where CigarScript is behind, the section says what the time or the bytes go to, as far as it was looked into, and names the issue: {{issue:native-whole}}, {{issue:native-loops}}, {{issue:map-removal}}, {{issue:text-slice}}, {{issue:peak-memory}}, {{issue:start-up}}, {{issue:size}}, {{issue:tail}}, {{issue:simd}}.
 
 ## What to take from it
 
 - **Every output is right.** Every side of every program printed the expected bytes, and the expected bytes are what the C and the Rust program agree on.
-- **CigarScript with its types written is {{geomean.instructions.cigar.c.small}} times C's instructions** (geometric mean of {{n.instructions.cigar.c.small}} programs; {{geomean.instructions.cigar.rust.small}} times Rust's). **With the types taken off it is {{geomean.instructions.cig-untyped.c.small}} times.** The written types themselves cost a factor of {{geomean.instructions.cigar.cig-untyped.small}}: today a typed place is checked while the program runs, by code written in CigScript, at every call and every annotated declaration. That is the largest single thing in this run, and it is the thing declared types in the back end remove.
-- **The rest of the gap is that most of a program is not native code yet.** A function that takes a list or a record is never native as a whole: at most its loops are, and what a loop does with a list or a record it hands back to the interpreter (the `native` table).
-- **Memory, start-up and size are the runtime's:** a CigarScript program is cig's whole runtime with the program after it.
-- **Build time is where it already stands beside them,** and two builds are the same bytes.
-- **This machine was busy while it ran** (load average {{load.min}} to {{load.max}} during the rounds, on {{machine.cores}} cores). Wall times, spreads, start-up and the tail carry that; instruction counts do not, which is why every ratio is given both ways and the means above are of instructions. The times want a quiet machine before anyone quotes them.
+- **CigarScript is {{geomean.instructions.cigar.c.small}} times C's instructions and {{geomean.instructions.cigar.rust.small}} times Rust's** (geometric mean of {{n.instructions.cigar.c.small}} programs; by wall time {{geomean.wall.cigar.c.small}} and {{geomean.wall.cigar.rust.small}}). The typed program runs {{geomean.instructions.cigar.cig-untyped.small}} of the instructions of the same program with its types off.
+- **How far a program is from C goes with how much of it is machine code.** The programs whose loops are machine code on numbers are nearest. The ones built on a function that calls itself run those calls on the virtual machine. Some have no machine code at all. The `native` table says which is which.
+- **Two rows are the runtime's containers and not the compiler:** `hashmap` (a removal from cig's map costs time in the size of the map) and `k-nucleotide` (a slice of a text reads the whole text first).
+- **Memory, start-up and size are the runtime's:** a CigarScript program is all of cig with the program after it.
+- **Build time is where it stands beside the others,** and two builds are the same bytes.
+- **The load average during the rounds was {{load.min}} to {{load.max}},** on {{machine.cores}} cores. Read the wall times with that in mind.
 
 ## Conditions
 
 {{table:conditions}}
 
-**Which build made the CigarScript numbers, on every table of this page:** `cigcompile` and `cigar` of the hashes above, built with the fast profile (no link-time optimization) from the integration trees of 2026-12-25; the runtime inside every CigarScript program is the `cig` of the hash above, a release build of the same trees (static, with its symbols), not a release asset. A released cigcompile and runtime will give other sizes and start-up times, and somewhat other run times.
+**Which build made the CigarScript numbers, on every table of this page:** the `cigcompile` and `cigar` of the hashes above. The runtime inside every CigarScript program is the one cigcompile was given or pins: built for `{{runtime.target.cigar}}`, needing {{runtime.needs.cigar}} from the machine it starts on, {{runtime.size.cigar}} kB.
 
-The four systems languages are held to plain x86-64, because that is what cigcompile's code uses. The `native` columns (`-march=native` and its like) are apart and are never set against CigarScript.
+The four systems languages are held to plain x86-64, because that is what cigcompile's machine code uses. The `native` columns (`-march=native` and its like) are apart and are never set against CigarScript.
 
 ## The sizes
 
-Each program has two sizes. Every side runs `small`: it is chosen so that today's typed CigarScript program ends within about 20 seconds. The systems languages also run `full`. For a program that reads a file, the size is the argument of what makes the file (`fasta N`, or JSON records).
-
 {{table:sizes}}
 
-At `small` a systems-language program often ends within a few milliseconds, which is near what it costs to start any process here ({{floor.wall}} us for a program that only exits). A ratio of wall times at `small` is therefore pulled toward 1; the ratio of instructions has no such floor.
+`small` is chosen so that the slower of the two CigarScript sides takes one to five seconds on a quiet machine while C's side is still millions of instructions. Three are not where that rule puts them. `hashmap` stays at 20,000 keys and `k-nucleotide` at a sequence of 200,000 letters, because of the two container costs named above: each program's time grows faster than its size. `sort` is the ten million numbers the issue names, on every side. For a program that reads a file, the size is the argument of what makes the file (`fasta N`, or JSON records).
+
+A systems-language program at `small` can end within a few milliseconds, which is near what it costs to start any process here ({{floor.wall}} us for a program that only exits). A ratio of wall times is then pulled toward 1; the ratio of instructions has no such floor.
 
 ## Run time, every side, at the small size
 
@@ -46,7 +56,7 @@ Instructions in user mode, millions, on one performance core (the launcher's {{f
 
 {{table:instructions-small}}
 
-**CigarScript, types written, over each other side.** Each cell is wall time / instructions.
+**CigarScript over each other side.** Each cell is wall time / instructions.
 
 {{table:ratio-small}}
 
@@ -54,25 +64,35 @@ Instructions in user mode, millions, on one performance core (the launcher's {{f
 
 {{table:ratio-untyped}}
 
+### What changed since the first run
+
+The set was first run on 2026-12-26, on the compiler as it was then. By instructions, CigarScript over C and CigarScript over its own types-off twin, then and now. The first run's sizes were smaller (its typed programs took 20 seconds on them), so a row compares two ratios, not two programs of one size.
+
+{{table:changed}}
+
 ### Where it comes from
 
-1. **A typed place is checked while the program runs.** The last column of the first ratio table is this and nothing else: the two sides are one file, with and without its written types. The lowering turns every typed parameter, every result and every annotated `stick` and `roll` into a call of `_cg_fits`, a CigScript function that takes a description of the type and looks at the value; a `List<T>` is read item by item, at every call. `regex-redux` passes its text to the matcher as a `List<Text>`, as a program should, and so every try at a match reads the whole text: that program is quadratic today, and its small size is small for that reason. Nothing here is slow in the machine sense; the work should not exist. It goes when a check stands only where an `Any` meets a declared type.
-2. **Most of a program is bytecode.** cigcompile makes native code of two kinds: of a function's loops (a *body*, which runs on the frame the VM made and leaves to the interpreter whatever it has no machine code for), and of a whole function whose every value is a number, a bool or null (an *entry*). How much of each program has either, and how many functions are whole:
+1. **How much of each program is machine code.** cigcompile makes machine code of two kinds: of a function's loops (a *body*, which runs on the frame the virtual machine made and leaves to the interpreter whatever it has no machine code for), and of a whole function whose every value is a number, a bool or null (an *entry*). For each program: whether the top level has a body, how many functions have one, how many functions are whole (a count followed by `whole`; a row with no such count has none), and how many bodies were made with the types the file declares.
 
 {{table:native}}
 
-   A count followed by `whole` is how many functions have an entry; a row with no such count has none. For each function with no entry cigcompile says why: "it is called with a list", "it is called with a map", "it is called with an argument that is not of one type". The hot function of nearly every program here takes a list or a record, so no hot function is native as a whole; where its loop has a body, each read of a list item or a record's field still goes back to the runtime. `mandelbrot` is the exception worth reading: its loop is at the top level and uses only numbers, and with the types off a turn of it is within a few times of C's (the costs table below).
+   For a program with no machine code at all, cigcompile says why when it is asked for some:
+
+{{table:stage-b}}
+
+   What the table does not show is how much a loop with a body still leaves to the runtime. In `fannkuch-redux`, `mandelbrot` and `nbody` most of the instructions are the body's own. In `spectral-norm`, `fasta` and `pidigits` the body shares them with the runtime's functions it calls: for a built-in (`float`, once a turn of `spectral-norm`'s inner loop), to append to a list, to get at a list. And a body stops at a call it cannot write in place. cigcompile writes a small function in where it is called, and what that function calls with it (its decisions 0017 and 0018); a function that calls itself is not one of those. `regex-redux`, `json` and `binary-trees` are each built on one (`match_here`, `parse_value`, `build` and `count`), so they have bodies and still spend most of their instructions in the interpreter.
+2. **What the written types do.** A declared type is checked where a value nobody has proven meets it, and nowhere else (`docs/decisions/0003-checks-at-boundaries.md`), so a typed program's loops carry no checks; and what a file declares reaches the back end, which makes its machine code for the declared type behind a compare (cig-compile's decision 0022). The types-off program is not the same program less that help. Its records still declare their fields, the values put into them are no longer proven, and so each record is built by a function that checks what it is handed, where the typed program writes the record out as it is. `nbody` shows what follows from that: the bytecode of `advance` is the same with the types and without, yet the typed program's machine code reads a field itself, and the untyped one's calls the runtime for every field. The last column of the first ratio table is all of this together, for every program: under 1, the typed program does less.
 3. **What a turn of a hot loop costs,** in machine instructions, found by running two sizes and subtracting (so that what a program does once drops out):
 
 {{table:costs}}
 
-   The step budget: `budget on` is the same program with a budget that is never reached (`--max-steps 1000000000000`), `budget off` is `--max-steps 0`; the difference of the two columns is what counting steps costs a turn in today's build. cigcompile has no way to build a program with no budget in it at all, so `off` still carries whatever the count costs when it is not being compared. The bounds checks cannot be taken out of a CigarScript program today (`unchecked` is not built, and there is no switch), so their cost alone is not in this table. What can be said: Rust checks every index and C checks none, and the `Rust` and `C` columns are that difference for a compiler that proves most checks away.
-4. **`hashmap` is the runtime's map, not the back end and not the types.** cig's map keeps its keys in the order they were put in, and a removal moves every entry behind the removed one, so a removal costs time in the size of the map. The same program stopped after its inserts, after its lookups and after its removals (`probes/hashmap-phases.cigar`), in instructions an operation, at the small size and at twice it:
+   `budget on` is the same program with a step budget that is never reached (`--max-steps 1000000000000`), `budget off` is `--max-steps 0`; the difference of the two columns is what the limit costs a turn. cigcompile has no way to build a program with no step count in it at all, so `off` still carries whatever the count costs. The bounds checks cannot be taken out of a CigarScript program (`unchecked` is not built, and there is no switch), so their cost alone is not in this table; Rust checks every index and C checks none, and the `Rust` and `C` columns are that difference for a compiler that proves most checks away. All three loops are machine code in CigarScript. What its instructions are, beyond their number, was not read: the kit cannot print a program's machine code. {{issue:native-loops}} holds the turn; {{issue:native-whole}} holds what has no machine code.
+4. **`hashmap` is the runtime's map.** cig's map keeps its keys in the order they were put in, and a removal moves every entry behind the removed one, so a removal costs time in the size of the map. The same program stopped after its inserts, after its lookups and after its removals (`probes/hashmap-phases.cigar`), in instructions an operation, at the small size and at twice it:
 
 {{table:hashmap-phases}}
 
-   An insert and a lookup cost the same at both sizes; a removal's cost grows with the map. `hashmap`'s row above is its removals, and its small size is small because of them. What an insert and a lookup cost at any size is the other thing in this table: a `Map<K, V>` whose keys are not text is kept in a cig map under each key's `hash()` text, by code the lowering adds (`docs/LANGUAGE.md`), so every operation makes a text and runs CigScript code before it reaches the map.
-5. **A record is a map and a number in a list is a two-word value.** `nbody` reads `b.vx` through a map's key; the C program reads a `double` at a fixed place. This is the data layout the issue names (typed records and lists, otmof-ops/cig-compile#34 and #35), and it is the part of the gap that remains with the types off.
+   An insert and a lookup cost about the same at both sizes. A removal costs more the larger the map, and that is what `hashmap`'s row above is made of and why its small size is small. What an insert and a lookup cost at any size is the other thing in this table: a `Map<K, V>` whose keys are not text is kept in a cig map under each key's `hash()` text, by code the lowering adds (`docs/LANGUAGE.md`). {{issue:map-removal}}
+5. **`k-nucleotide` is the runtime's text.** The program counts every window of a sequence with `seq.slice(i, i + width)`, and a text's `slice` reads the whole text before it cuts (it first asks whether every character is one byte: `s_slice` in cig-script's `src/stdlib/methods.rs`), so every window costs the whole sequence. The program has no machine code (the table above), but that is not where most of its time goes: it goes to `slice`. {{issue:text-slice}}
 
 ## Run time, the systems languages, at the full size
 
@@ -90,7 +110,7 @@ Instructions, millions:
 
 {{table:instructions-full}}
 
-Nothing here is about CigarScript; it is the scale the set is on, and the check that the four are doing the same work: where the program is all its own code (`json`, `nbody`, `mandelbrot`, `pidigits`) the four instruction counts are close. Two rows are a library's and not a language's: `sort` is `qsort`, which calls a comparison function for every pair, against three sorts that have theirs built in; `hashmap` and `k-nucleotide` are four hash tables with four hashes (Rust's default is SipHash, made to resist chosen keys; C's table is this set's own). The other differences between the four were not looked into: this page is about the fifth.
+Nothing here is about CigarScript; it is the scale the set is on, and the check that the four are doing the same work. Two rows are a library's and not a language's: `sort` is `qsort`, which calls a comparison function for every pair, against three sorts that have theirs built in; `hashmap` and `k-nucleotide` are four hash tables with four hashes (Rust's default is SipHash, made to resist chosen keys; C's table is this set's own). The other differences between the four were not looked into: this page is about the fifth.
 
 ## The standard library doing the job
 
@@ -108,15 +128,19 @@ At the full size, the four systems languages:
 
 {{table:memory-full}}
 
-**Where CigarScript's comes from.** The first megabytes are the runtime: `hello` is the floor of every CigarScript program, and the systems languages' `hello` is the floor of theirs. Above that, every value in a list is two words, a text of one letter is a value of its own (`fasta`, `reverse-complement`, `regex-redux` and `json` hold their text as a list of letters, since a text cannot be indexed in constant time or changed in place), and a record is a map.
+**Where CigarScript's comes from.** `hello` is the floor of every CigarScript program, and it is the runtime's; the systems languages' `hello` is the floor of theirs. Above that floor: every value in a list is sixteen bytes, a whole number included (cig-compile's decision 0015); `xs.sort()` gives a second list beside the first; and a text cannot be changed in place, and reading a piece of it is a call that looks at all of it, so `fasta`, `reverse-complement`, `regex-redux` and `json` hold their text as a list of one-letter texts, sixteen bytes and more for each letter the others hold in one. A record is a map. {{issue:peak-memory}}
 
 ## Start-up
 
-`hello`, {{startup-runs.c}} runs a side: wall time from before the fork until the child is reaped, microseconds, and the instructions of one run (the launcher's taken off).
+`hello`, {{startup-runs.c}} runs a side: wall time from before the fork until the child is reaped, microseconds; the instructions of one run (the launcher's taken off); and the system calls of one run.
 
 {{table:startup}}
 
-**Where CigarScript's comes from.** A CigarScript program is cig's runtime: it places itself in memory (it is a static, position-independent program), opens itself, finds the program after the runtime, checks its hashes, verifies the bytecode, looks at its home, runs, and writes a run record. The systems languages map a file and call `main`. The run records also grow: each of the 200 runs adds one to the scratch home, as a person's runs do. The wall times here are mostly this machine's load: the launcher's own floor, a program that only exits, took {{floor.wall}} us. The instruction column is the one to compare.
+`hello` has no machine code of its own in CigarScript. What a program with a loop does once, its start included, falls out of the loop-turn measurement above (millions of instructions; for `nbody` it also holds two sums over the bodies, for the others a little more than the start):
+
+{{table:once}}
+
+**Where CigarScript's comes from.** A CigarScript program is cig's runtime: before the first line of the program runs, it finds the program after the runtime in its own file, checks the program's hashes, verifies the bytecode it is about to run, and looks at its home; when the program ends it writes a run record. The systems languages map a file and call `main`. The system-calls column is the part of that the kernel sees. The run records also grow: each of the {{startup-runs.c}} runs adds one to the scratch home, as a person's runs do. {{issue:start-up}}
 
 ## Size
 
@@ -124,11 +148,15 @@ The program file after `strip`, kilobytes. A CigarScript program cannot be strip
 
 {{table:size}}
 
-**Where it comes from.** All of it but a few tens of kilobytes is the runtime: every program carries the whole of cig, whatever it uses. The runtime in this run has its symbols; taking them off would not change the picture (measured apart: `strip` takes 2 MB off its 18.9). The size of a released runtime is cig-compile's budget (otmof-ops/cig-compile#36), and this set can only speak to it when it is run on one. C and C++ are small because their libraries are not in the file; Rust carries its standard library, Zig carries everything it uses.
+What a CigarScript program adds to the runtime it is written after, kilobytes:
+
+{{table:payload}}
+
+**Where it comes from.** The runtime is {{runtime.size.cigar}} kB and every program carries the whole of it, whatever it uses; the table above is all that is the program's own: its bytecode, its machine code, the functions the lowering adds, and the file as written (a program shows a run-time error's place from it, `docs/LANGUAGE.md`). C and C++ are small because their libraries are not in the file; Rust carries its standard library, Zig carries everything it uses. {{issue:size}}
 
 ## Build time
 
-Wall time of the compiler for a clean build, milliseconds. Zig's own runtime pieces are in its cache already (a first use of Zig pays for them once); rustc's standard library comes compiled.
+Wall time of the compiler for a clean build, milliseconds (the quicker of two). Zig's own runtime pieces are in its cache already (a first use of Zig pays for them once); rustc's standard library comes compiled.
 
 {{table:build}}
 
@@ -136,7 +164,7 @@ A clean build / a build after one line is added, for three programs:
 
 {{table:build-edit}}
 
-CigarScript's build is short because cigcompile does not compile a runtime: it lowers the program and appends it. The other side of that is every table above.
+CigarScript's build is short because cigcompile does not compile a runtime: it lowers the program, makes its machine code and appends both. The other side of that is the size table.
 
 ## The same bytes twice
 
@@ -152,7 +180,7 @@ Packed arithmetic instructions in each program's own functions (`SPEC.md` B5), a
 
 {{table:simd}}
 
-CigarScript is not in this table: its native code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig's own, has no vectorizer and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/own/x64.rs`). That is a reading of its source, not a count; the count is owed.
+CigarScript is not in this table: its machine code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig's own, has no vectorizer, and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/own/x64.rs`). That is a reading of its source, not a count; the count is owed. {{issue:simd}}
 
 ## The tail
 
@@ -160,19 +188,17 @@ CigarScript is not in this table: its native code is in the appended program, no
 
 {{table:tail}}
 
-The last column says how often the reader fell behind (two answers arrived in one read, so one gap is long and the next is zero): on a quiet machine it should be near zero, and on this run it is not, so the percentiles above the median are this machine's other work as much as the programs'. What the table can carry today is the median.
+The last column says how often the reader fell behind (two answers arrived in one read, so one gap is long and the next is zero). Where it is near zero the percentiles are the programs'; where it is in the thousands they are this machine's other work as much as the programs', and only the median carries. {{issue:tail}}
 
 ## What was not measured
 
-- **A quiet machine.** Every time on this page was taken beside other builds.
-- **Parallel scaling.** `parallel` runs its turns in order on one thread today, so there is nothing to scale; the set is single-threaded on every side.
-- **Safety** is not a measurement: Rust and CigarScript check every index and have no undefined behavior outside `unsafe` and `unchecked`; C, C++ and Zig at `ReleaseFast` do not. The kit has a `zig-safe` side (`ReleaseSafe`) that was not run.
-- **The bounds checks alone,** and a program built with no step budget in it (see the costs table).
-- **SIMD in CigarScript's native code** (see above).
+- **Parallel scaling.** `parallel` runs its turns in order on one thread, so there is nothing to scale; the set is single-threaded on every side.
+- **Safety** is not a measurement: Rust and CigarScript check every index and have no undefined behavior outside `unsafe` and `unchecked`; C, C++ and Zig at `ReleaseFast` do not. The kit has a `zig-safe` side (`ReleaseSafe`) that is not in a default run.
+- **The bounds checks alone,** and a program built with no step count in it (see the costs table).
+- **What CigarScript's machine code is,** instruction by instruction, and with it SIMD: the kit reads an ELF file's text and cannot read the code a CigarScript program carries.
 - **What a CigarScript program's peak memory is made of:** the runtime's own pages against the program's heap.
 - **Where the tail's median goes** in a CigarScript program, and whether it has a tail of its own.
 - **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default back end.
-- **The released toolchain:** a static runtime, stripped, with its own allocator.
-- **The other strengths** as sides of their own. `cig-untyped` is the typed program with its types off, which is what separates the cost of the types; a mild version of each program was not written.
+- **The other strengths** as sides of their own. `types off` is the typed program with its types off; a mild version of each program was not written.
 - **The rest of the issue's list:** copying and hashing 1 GB, a compressor, an HTTP server, cig-compile compiling itself, and the libraries' own JSON and regular expressions in Rust, C++ and Zig (`serde_json`, `simdjson`, `std::regex`, `std.json`).
 - **Floating-point numbers in JSON,** and binary output.

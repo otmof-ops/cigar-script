@@ -4,6 +4,7 @@
 """check.py: compute every number of a systems-set run again, and hold the paper to them.
 
     check.py --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...]
+             [--issues FILE]
 
 Written to SPEC.md part B, apart from report.py: no code is shared. It prints every difference it finds
 and exits 1 when there is one.
@@ -57,6 +58,8 @@ def compute(rows):
             last["costs", r["program"], r["side"], r.get("budget")] = r
         elif part == "phases":
             last["phases", r["side"], r.get("n")] = r
+        elif part == "calls":
+            last["calls", r["side"]] = r
         elif part in ("time", "count"):
             many.setdefault((part, r["program"], r["side"], r["size"]), []).append(r)
         elif part == "startup":
@@ -155,15 +158,29 @@ def compute(rows):
             size = clean["stripped_bytes"] if isinstance(clean.get("stripped_bytes"), int) else clean["bytes"]
             k["size.%s.%s" % (p, s)] = ("%.0f" % (size / 1000), size)
             if s in CG:
-                said = ["the top level"] if clean.get("native_top") is True else []
-                done, left = clean.get("native_compiled"), clean.get("native_left")
-                if isinstance(done, int) and isinstance(left, int) and done + left > 0:
-                    said.append("%d of %d functions" % (done, done + left))
-                whole = clean.get("native_entries")
-                if type(whole) is int and whole > 0:
-                    said.append("%d whole" % whole)
+                said = []
+                if clean.get("stage") != "b":
+                    if clean.get("native_top") is True:
+                        said.append("the top level")
+                    done, left = clean.get("native_compiled"), clean.get("native_left")
+                    if isinstance(done, int) and isinstance(left, int) and done + left > 0:
+                        said.append("%d of %d functions" % (done, done + left))
+                    whole, guessed = clean.get("native_entries"), clean.get("native_guessed")
+                    if type(whole) is int and whole > 0:
+                        said.append("%d whole" % whole)
+                    if type(guessed) is int and guessed > 0:
+                        said.append("%d on declared types" % guessed)
                 words = ", ".join(said) or "none"
                 k["native.%s.%s" % (p, s)] = (words, words)
+                if type(clean.get("native_note")) is str:
+                    k["note.%s.%s" % (p, s)] = (clean["native_note"], clean["native_note"])
+                if type(clean.get("runtime_bytes")) is int:
+                    payload = clean["bytes"] - clean["runtime_bytes"]
+                    k["payload.%s.%s" % (p, s)] = ("%.0f" % (payload / 1000), payload)
+                    if p == "hello":
+                        k["runtime.size." + s] = ("%.0f" % (clean["runtime_bytes"] / 1000), clean["runtime_bytes"])
+                        k["runtime.target." + s] = (clean.get("target") or "nothing",) * 2
+                        k["runtime.needs." + s] = (clean.get("needs") or "nothing",) * 2
         if all("build.clean.%s.%s" % (p, s) in k for p in SIXTEEN):
             total = math.fsum(k["build.clean.%s.%s" % (p, s)][1] for p in SIXTEEN)
             k["build-total." + s] = ("%.1f" % total, total)
@@ -195,6 +212,14 @@ def compute(rows):
                 per = (r[member + "_large"] - r[member + "_small"]) / r["turns"]
                 k["%s%s.%s" % (name, key[1], end)] = ("%.1f" % per, per)
             k["turn-count." + key[1]] = (str(r["turns"]), r["turns"])
+            if type(r.get("turns_small")) is int:
+                a_turn = (r["instructions_large"] - r["instructions_small"]) / r["turns"]
+                once = (r["instructions_small"] - floor_instructions - a_turn * r["turns_small"]) / 1e6
+                k["once.%s.%s" % (key[1], end)] = (three_steps(once), once)
+        if key[0] == "calls" and r["status"] == "ok":
+            k["calls." + key[1]] = (str(r["calls"]), r["calls"])
+            k["calls-opens." + key[1]] = (str(r["opens"]), r["opens"])
+            k["calls-failed." + key[1]] = (str(r["failed"]), r["failed"])
 
     # hashmap, phase by phase
     phase_sizes = {}
@@ -235,7 +260,7 @@ def compute(rows):
     return k, sizes, phase_sizes
 
 
-def tables(k, sizes, phase_sizes):
+def tables(k, sizes, phase_sizes, earlier):
     """SPEC B7: a function from a table's name to its Markdown."""
     def t(key):
         return k[key][0] if key in k else None
@@ -288,9 +313,11 @@ def tables(k, sizes, phase_sizes):
 
     def startup():
         body = [[NAMES[s], cell("startup." + s), t("startup-p10." + s) + EN + t("startup-p90." + s),
-                 cell("instructions.hello.%s.small" % s), cell("startup-peak." + s), cell("startup-runs." + s)]
+                 cell("instructions.hello.%s.small" % s), cell("calls." + s), cell("startup-peak." + s),
+                 cell("startup-runs." + s)]
                 for s in SYS + CG + NAT if "startup." + s in k]
-        return markdown(["side", "median, us", "p10" + EN + "p90, us", "instructions, M", "peak, MB", "runs"], body)
+        return markdown(["side", "median, us", "p10" + EN + "p90, us", "instructions, M", "system calls", "peak, MB",
+                         "runs"], body)
 
     def build():
         body = [["`" + p + "`"] + [cell("build.clean.%s.%s" % (p, s)) for s in small_sides] for p in SIXTEEN]
@@ -327,6 +354,31 @@ def tables(k, sizes, phase_sizes):
             body.append(row)
         return markdown(["program", "own code, ms", "library, ms", "C, ms", "own code, M instructions",
                          "library, M instructions", "C, M instructions"], body)
+
+    def once():
+        columns = ("c", "rust", "cig-untyped.off", "cigar.off")
+        body = [["`" + p + "`"] + [cell("once.%s.%s" % (p, c)) for c in columns] for p in ("nbody", "spectral-norm", "mandelbrot")]
+        return markdown(["program", "C", "Rust", "CigarScript, types off", "CigarScript"], body)
+
+    def stage_b():
+        body = [["`" + p + "`", t("note.%s.cigar" % p)] for p in SIXTEEN if "note.%s.cigar" % p in k]
+        return markdown(["program", "what cigcompile says"], body, text=2)
+
+    def changed():
+        if "before" not in earlier:
+            raise SystemExit("check.py: the table `changed` needs --earlier before NUMBERS.json")
+        first = earlier["before"]
+
+        def then(key):
+            return first[key]["text"] if key in first else EN
+        body = []
+        for p in SET:
+            c, u = "ratio.instructions.%s.cigar.c.small" % p, "ratio.instructions.%s.cigar.cig-untyped.small" % p
+            body.append(["`" + p + "`", then(c), cell(c), then(u), cell(u)])
+        c, u = "geomean.instructions.cigar.c.small", "geomean.instructions.cigar.cig-untyped.small"
+        body.append(["**geometric mean**", then(c), cell(c), then(u), cell(u)])
+        return markdown(["program", DIV + " C, first run", DIV + " C, now", DIV + " types off, first run",
+                         DIV + " types off, now"], body)
 
     def phases():
         body = [[NAMES[s], str(n)] + [cell("phase.%s.%s.%d" % (what, s, n)) for what in ("insert", "lookup", "removal")]
@@ -378,6 +430,10 @@ def tables(k, sizes, phase_sizes):
         "costs": costs,
         "library": library,
         "hashmap-phases": phases,
+        "once": once,
+        "payload": lambda: grid(SIXTEEN, CG, lambda p, s: cell("payload.%s.%s" % (p, s))),
+        "stage-b": stage_b,
+        "changed": changed,
         "conditions": conditions,
     }
     return made
@@ -387,6 +443,7 @@ def main(argv):
     rows_path = numbers_path = None
     renders = []
     earlier = {}
+    issues = None
     i = 0
     while i < len(argv):
         if argv[i] == "--rows":
@@ -396,6 +453,10 @@ def main(argv):
         elif argv[i] == "--render":
             renders.append((argv[i + 1], argv[i + 2]))
             i += 3
+        elif argv[i] == "--issues":
+            with open(argv[i + 1], encoding="utf-8") as f:
+                issues = json.load(f)
+            i += 2
         elif argv[i] == "--earlier":
             with open(argv[i + 2], encoding="utf-8") as f:
                 earlier[argv[i + 1]] = json.load(f)
@@ -431,7 +492,7 @@ def main(argv):
     canonical = json.dumps(given, indent=1, sort_keys=True) + "\n"
     if raw != canonical:
         differences.append("the numbers file is not written as SPEC B4 says (indent 1, sorted keys, one newline)")
-    made = tables(k, sizes, phase_sizes)
+    made = tables(k, sizes, phase_sizes, earlier)
 
     def fill(found):
         inside = found.group(1)
@@ -439,6 +500,12 @@ def main(argv):
             if inside[6:] not in made:
                 raise SystemExit("check.py: the template names a table that does not exist: %s" % inside[6:])
             return made[inside[6:]]()
+        if inside.startswith("issue:"):
+            if issues is None:
+                return found.group(0)
+            if inside[6:] not in issues:
+                raise SystemExit("check.py: the issues file has no %s" % inside[6:])
+            return issues[inside[6:]]
         if inside.startswith("earlier:"):
             parts = inside.split(":", 2)
             if len(parts) != 3 or parts[1] not in earlier or parts[2] not in earlier[parts[1]]:

@@ -21,7 +21,7 @@ The same sixteen programs in CigarScript, Rust, C, C++ and Zig, one algorithm ea
 
 ## A run
 
-It needs systemd, `gcc`, `g++`, `strip`, `objdump`, `perf` with `sudo -n`, the pinned `rustc`, a Zig release, and `cig`, `cigar` and `cigcompile` in one folder. The run goes in a folder outside the home, so no row carries a home path.
+It needs systemd, `gcc`, `g++`, `strip`, `objdump`, `strace`, `perf` with `sudo -n`, the pinned `rustc`, a Zig release, and `cig`, `cigar` and `cigcompile` in one folder. The run goes in a folder outside the home, so no row carries a home path.
 
 ```sh
 bench/systems/run-and-render.sh first /var/tmp/systems-run /path/to/bin /path/to/zig \
@@ -41,7 +41,7 @@ python3 bench/systems/check.py --rows $R/rows.jsonl --numbers $R/numbers.json \
 
 A `cigcompile` built from a commit pins a cig that may not be released: name that cig with `--runtime /path/to/cig`, or its programs run on the last release and get no native code.
 
-`all` is `tools build inputs expect check floor time count startup tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
+`all` is `tools build inputs expect check floor time count startup calls tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
 
 The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest.
 
@@ -51,8 +51,8 @@ The machine has to be quiet for the times to mean anything; the instruction coun
 |---|---|
 | times, spreads, memory | `time` |
 | instructions, and every ratio by instructions | `count` (and `floor`) |
-| start-up | `startup` |
-| size, build time, same bytes, how much became native code | `build` |
+| start-up | `startup`, `calls` (the system calls of one `hello`), `costs` (what a program with a loop does once) |
+| size, what a program adds to the runtime, build time, same bytes, how much became native code and why none did | `build` |
 | SIMD | `simd` |
 | the tail | `tail` |
 | a loop turn, the step budget | `costs` |
@@ -63,6 +63,14 @@ The machine has to be quiet for the times to mean anything; the instruction coun
 
 Write it in all five languages with one algorithm, give it a row in `run.py`'s `SIZES` and in `SPEC.md` A1 and B2, and in `report.py`'s and `check.py`'s lists. Its expected output is whatever its C and Rust versions agree on; nothing is stored.
 
+## A dry run
+
+`run.py --sizes FILE` takes its sizes from a JSON file (`{"nbody": {"small": 2000, "full": 20000}, ...}`; a program the file does not name keeps its own), and `--only` and `--sides` cut the set down. With `--rounds 2 --runs 20` the whole chain, the page included, is a few minutes plus the compilers' time. Its numbers mean nothing; it shows that every part still runs and that `check.py` still agrees.
+
+## The issues' numbers
+
+The template names the issue that holds each loss as `{{issue:NAME}}`. `report.py` and `check.py` fill those from `--issues FILE`, a JSON object (`{"start-up": "otmof-ops/cig-compile#36", ...}`); `run-and-render.sh` passes `bench/systems/issues.json` when it is there. Without a file the places stay as they are written, braces and all, so a page made before its issues exist cannot be taken for a finished one. The names: `native-whole`, `native-loops`, `map-removal`, `text-slice`, `peak-memory`, `start-up`, `size`, `tail`, `simd`.
+
 ## A run beside an earlier one
 
-`report.py` and `check.py` take `--earlier NAME NUMBERS.json`, and the template may then quote that run as `{{earlier:NAME:KEY}}`. `run-and-render.sh` passes `results/before/numbers.json` when it is there.
+`report.py` and `check.py` take `--earlier NAME NUMBERS.json`, and the template may then quote that run as `{{earlier:NAME:KEY}}`. `run-and-render.sh` passes `results/before/numbers.json` when it is there, and the template's table `changed` needs it: `results/before/` is the set's first run (2026-12-26).

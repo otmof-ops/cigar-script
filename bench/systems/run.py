@@ -6,7 +6,7 @@
     run.py --out DIR [--work DIR] PART [PART ...]
            [--only NAMES] [--sides NAMES] [--rounds N] [--seed N] [--cpu N] [--reader-cpu N]
            [--cig-bin DIR] [--zig PATH] [--rustc PATH] [--runtime PATH] [--limited PATH] [--runs N] [--requests N]
-           [--count-runs N]
+           [--count-runs N] [--sizes FILE]
 
 The same sixteen programs in CigarScript, Rust, C, C++ and Zig (`programs/`), one algorithm each. A *side*
 is one way of building a program; SPEC.md names them, their flags, and every number made from what this
@@ -31,6 +31,7 @@ The parts, each asked for by name, in the order they are usually run:
               Wall, user and system time and peak memory of each run, all from `launch` (wait4)
     count     instructions and cycles of one performance core, under `sudo -n perf stat`
     startup   `hello`, many runs of each side
+    calls     the system calls one `hello` makes, by `strace -c`
     tail      100,000 equal small requests: the time between one answer and the next
     simd      packed SIMD arithmetic in each program's own functions (objdump)
     costs     what a loop turn costs in machine instructions, by running two sizes and subtracting; for
@@ -61,26 +62,28 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAMS = os.path.join(HERE, "programs")
 
-# Sizes: the argument each program is run with. `full` is for the four systems languages; `small` is the
-# size every side runs, CigarScript with its written types included, chosen so that today's typed program
-# ends within about 20 seconds. Where the two are equal there is one size. For a program that reads a file
-# the size is the argument of what makes the file (`fasta N`, `make-json.py RECORDS`).
+# Sizes: the argument each program is run with. `small` is the size every side runs: chosen so that the
+# slower of the two CigarScript sides takes one to five seconds on a quiet machine while C's side is still
+# millions of instructions. `full` is for the four systems languages, about a second of C. Where the two
+# are equal there is one size. For a program that reads a file the size is the argument of what makes the
+# file (`fasta N`, `make-json.py RECORDS`). SPEC.md A4 says why each is what it is; `--sizes FILE` puts
+# other numbers in (a dry run of the kit at tiny sizes).
 SIZES = {
     "hello": {"small": None, "full": None},
-    "nbody": {"small": 50000, "full": 5000000},
-    "spectral-norm": {"small": 200, "full": 2000},
-    "fannkuch-redux": {"small": 9, "full": 10},
-    "mandelbrot": {"small": 500, "full": 3000},
-    "binary-trees": {"small": 12, "full": 17},
-    "fasta": {"small": 200000, "full": 1000000},
-    "k-nucleotide": {"small": 20000, "full": 500000, "input": "fasta"},
-    "reverse-complement": {"small": 200000, "full": 5000000, "input": "fasta"},
-    "pidigits": {"small": 300, "full": 2500},
-    "regex-redux": {"small": 30, "full": 200000, "input": "fasta"},
-    "json": {"small": 50, "full": 195000, "input": "json"},
+    "nbody": {"small": 300000, "full": 5000000},
+    "spectral-norm": {"small": 2000, "full": 2000},
+    "fannkuch-redux": {"small": 11, "full": 11},
+    "mandelbrot": {"small": 4500, "full": 4500},
+    "binary-trees": {"small": 14, "full": 17},
+    "fasta": {"small": 3000000, "full": 3000000},
+    "k-nucleotide": {"small": 40000, "full": 500000, "input": "fasta"},
+    "reverse-complement": {"small": 1500000, "full": 5000000, "input": "fasta"},
+    "pidigits": {"small": 2000, "full": 2000},
+    "regex-redux": {"small": 20000, "full": 200000, "input": "fasta"},
+    "json": {"small": 10000, "full": 195000, "input": "json"},
     "hashmap": {"small": 20000, "full": 1000000},
-    "sort": {"small": 1000000, "full": 10000000},
-    "ray-tracer": {"small": 96, "full": 2048},
+    "sort": {"small": 10000000, "full": 10000000},
+    "ray-tracer": {"small": 360, "full": 2048},
     "tail": {"small": 100000, "full": 100000},
 }
 # CigarScript programs that do a set's job with the standard library instead of their own code. Each is
@@ -321,7 +324,7 @@ class Kit:
         if lang == "zig":
             return ["-OReleaseSafe" if side == "zig-safe" else "-OReleaseFast",
                     "-mcpu=%s" % (cpu or "x86_64")]
-        return ["build", "--json"] + (["--runtime", self.runtime] if self.runtime else [])
+        return ["build", "--json"] + (["--runtime", "CIG"] if self.runtime else [])
 
     def exists(self, program, side):
         if program in LIBRARY:
@@ -367,7 +370,8 @@ class Kit:
                     {"PATH": "/usr/bin:/bin", "HOME": self.home("zig")})
         env = self.cig_env("build")
         env["PATH"] = os.path.dirname(t["cigcompile"]) + ":/usr/bin:/bin"
-        return [t["cigcompile"]] + self.flags(side) + [src, "-o", exe], env
+        named = ["--runtime", self.runtime] if self.runtime else []
+        return [t["cigcompile"], "build", "--json"] + named + [src, "-o", exe], env
 
     def exe(self, program, side, kind="clean"):
         folder = self.dir("bin", side if kind == "clean" else side + "-" + kind)
@@ -403,6 +407,10 @@ class Kit:
                 if line.startswith("{"):
                     made = json.loads(line)
                     native = made.get("native") or {}
+                    held = (made.get("runtime") or {}).get("path")
+                    fields.update(target=made.get("target"), needs=made.get("needs"),
+                                  runtime_bytes=os.path.getsize(held) if held and os.path.exists(held) else None,
+                                  native_guessed=native.get("guessed"))
                     fields.update(stage=made.get("stage"), backend=made.get("backend"),
                                   native_compiled=native.get("compiled"), native_left=native.get("left"),
                                   native_top=native.get("top"), native_bytes=native.get("bytes"),
@@ -414,8 +422,29 @@ class Kit:
             subprocess.run([self.tools["strip"], "--strip-all", stripped], check=True)
             fields["stripped_bytes"] = os.path.getsize(stripped)
             os.remove(stripped)
+        if lang == "cigar" and kind == "clean" and fields.get("stage") == "b":
+            fields["native_note"] = self.why_no_native(program, side, src)
         self.row("build", **fields)
         return True
+
+    def why_no_native(self, program, side, src):
+        """What cigcompile says when it is asked for native code and gives none: one more build, not timed."""
+        spare = self.exe(program, side, "note")
+        command, env = self.build_command(program, side, src, spare)
+        command.insert(3, "--stage")
+        command.insert(4, "c")
+        _, out, _, _ = self.start(command, env, memory=BUILD_MEMORY, seconds=BUILD_SECONDS,
+                                  tag="build-%s-%s-note" % (program, side))
+        note = None
+        for line in read(out).splitlines():
+            if line.startswith("{"):
+                for said in json.loads(line).get("warnings") or []:
+                    if said.startswith("note: "):
+                        # the note names the file by the path it was given: a row holds the program's name
+                        note = said[6:].replace(src, program + ".cigar")
+        if os.path.lexists(spare):
+            os.remove(spare)
+        return note
 
     def build_helpers(self):
         for name, extra in (("launch", ["-O2", "-static"]), ("floor", ["-O2", "-static", "-nostdlib"])):
@@ -634,6 +663,28 @@ class Kit:
                          **{k: r[k] for k in ("wall_ns", "user_us", "sys_us", "peak_kb")})
         print("start-up timed", flush=True)
 
+    def part_calls(self):
+        """The system calls one `hello` makes, counted by strace: what a start asks of the kernel."""
+        strace = shutil.which("strace")
+        if not strace:
+            print("no strace: the calls part is left out", flush=True)
+            return
+        for program, side, size in self.measured(["hello"], sizes=("small",)):
+            table = self.dir("runs", "calls.table")
+            command = [strace, "-f", "-c", "-o", table] + self.run_args(program, side, size)
+            reports, out, err, _ = self.start(command, self.run_env(program, side), tag="calls")
+            calls = failed = opens = None
+            for line in read(table).splitlines():
+                f = line.split()
+                if len(f) >= 4 and f[-1] == "total":
+                    calls = int(f[3])
+                    failed = int(f[4]) if len(f) > 5 else 0
+                elif len(f) >= 5 and f[-1] in ("open", "openat"):
+                    opens = (opens or 0) + int(f[3])
+            ok = bool(reports) and reports[0]["status"] == 0 and calls is not None
+            self.row("calls", side=side, status="ok" if ok else "failed", calls=calls, failed=failed, opens=opens or 0)
+        print("system calls counted", flush=True)
+
     def part_tail(self):
         n = self.a.requests
         for side in self.sides:
@@ -729,7 +780,7 @@ class Kit:
                         self.row("costs", program=program, side=side, budget=budget, status="failed")
                         continue
                     self.row("costs", program=program, side=side, budget=budget, status="ok", turn=loop["turn"],
-                             small=small, large=large, turns=turns,
+                             small=small, large=large, turns=turns, turns_small=loop["turns"](small),
                              instructions_small=seen[small]["instructions"],
                              instructions_large=seen[large]["instructions"],
                              cycles_small=seen[small]["cycles"], cycles_large=seen[large]["cycles"])
@@ -800,8 +851,8 @@ def mandelbrot_turns(n):
     return turns
 
 
-PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "tail", "simd", "costs",
-         "phases"]
+PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "calls", "tail", "simd",
+         "costs", "phases"]
 
 
 def main():
@@ -818,6 +869,7 @@ def main():
     ap.add_argument("--runs", type=int, default=200, help="runs of hello for the start-up")
     ap.add_argument("--requests", type=int, default=SIZES["tail"]["full"], help="requests of the tail")
     ap.add_argument("--count-runs", type=int, default=2, help="counted runs of each pair; the smallest count is used")
+    ap.add_argument("--sizes", help="a JSON file of sizes that stand in for this file's ({program: {small, full}}): for a dry run")
     ap.add_argument("--cig-bin", help="the folder with cig, cigar and cigcompile (default: PATH)")
     ap.add_argument("--zig", help="the zig to use (default: PATH)")
     ap.add_argument("--rustc", help="the rustc to use: the real binary, not rustup's proxy (default: PATH)")
@@ -828,6 +880,12 @@ def main():
     for part in parts:
         if part not in PARTS:
             raise SystemExit("run.py: no part named %s (there are: %s, all)" % (part, ", ".join(PARTS)))
+    if a.sizes:
+        with open(a.sizes, encoding="utf-8") as f:
+            for program, both in json.load(f).items():
+                if program not in SIZES:
+                    raise SystemExit("run.py: --sizes names a program the set does not have: %s" % program)
+                SIZES[program].update(both)
     kit = Kit(a)
     try:
         kit.build_helpers()
