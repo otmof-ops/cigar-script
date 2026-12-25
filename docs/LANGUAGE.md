@@ -149,10 +149,9 @@ run records are cig's, and an error names the `.cigar` file and its line.
 A **run-time** error shows the line as written, with a caret under the
 statement or expression. The one exception is an error inside a module's
 code, which is reported past the end of the file with the lowered text.
-A program `cigcompile build` made of the file carries the lowered text and
-shows every run-time error there: the line is the file's line, and the
-column, the text and the caret are the lowered line's, until cig's runtime
-reads the lowering's map from a program.
+A program `cigcompile build` made of the file shows a run-time error the
+same way: every program of a medium or full file carries the file as written
+and the lowering's map of it, and cig's runtime shows the place from them.
 Every construct is defined by what it lowers to, which is what keeps the
 whole language CigScript underneath.
 

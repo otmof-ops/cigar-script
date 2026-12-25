@@ -98,6 +98,47 @@ impl SourceMap {
 }
 
 impl SourceMap {
+    /// The map as a program carries it (cig's section `written`, its
+    /// decision 0021): a row for each stretch of `lowered` that is the
+    /// file's own text, that the lowering made in place of something in
+    /// the file, or that it appended after the file. For every offset the
+    /// rows answer what [`SourceMap::original`] and [`SourceMap::written`]
+    /// answer, which is how they are made: each offset is asked, and a row
+    /// lasts for as long as the answers go on as it says.
+    pub fn rows(&self, lowered: &str) -> Vec<cigscript::written::Row> {
+        use cigscript::written::{Kind, Row};
+        let mut rows: Vec<Row> = Vec::new();
+        // The row being made: where it starts, lowered and as written.
+        let mut open: Option<(usize, usize, Kind)> = None;
+        if u32::try_from(lowered.len()).is_err() {
+            return rows;
+        }
+        for p in 0..=lowered.len() {
+            let (o, kind) = match (self.original(p), self.written(p)) {
+                (None, _) => (0, Kind::Appended),
+                (Some(o), true) => (o, Kind::Copied),
+                (Some(o), false) => (o, Kind::Made),
+            };
+            let goes_on = open.is_some_and(|(p0, o0, k0)| {
+                k0 == kind
+                    && match kind {
+                        Kind::Appended => true,
+                        Kind::Made => o == o0,
+                        Kind::Copied => o == o0 + (p - p0),
+                    }
+            });
+            if !goes_on {
+                open = Some((p, o, kind));
+                rows.push(Row {
+                    lowered: p as u32,
+                    written: u32::try_from(o).unwrap_or(u32::MAX),
+                    kind,
+                });
+            }
+        }
+        rows
+    }
+
     /// Every `within` block in the file as written.
     pub fn withins(&self) -> &[lower::WithinNote] {
         &self.lowered.withins
@@ -107,6 +148,24 @@ impl SourceMap {
 impl Checked {
     pub fn ok(&self) -> bool {
         self.errors.is_empty()
+    }
+
+    /// Section `written`'s body for the program this file lowers to (cig's
+    /// decision 0021): the file as written, and where each place of the
+    /// lowered text was written in it. The program's runtime shows a
+    /// run-time error there. `None` for a file that was not lowered, which
+    /// runs its own text and needs no map.
+    pub fn places(&self) -> Option<Vec<u8>> {
+        let map = self.map.as_ref()?;
+        let body = cigscript::written::encode(
+            &map.rows(&self.source_as_cigscript_saw_it),
+            &self.source_as_written,
+        );
+        debug_assert!(
+            body.is_ok(),
+            "the lowering's map is not one cig reads: {body:?}"
+        );
+        body.ok()
     }
 }
 

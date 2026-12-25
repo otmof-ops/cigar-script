@@ -178,6 +178,12 @@ passed, and the parameter's own check is at its `pull` line. One limit is
 known: an error inside a module's code is reported at a line past the end of
 your file, with the lowered text in the snippet.
 
+The program shows the place itself: it carries your file and the lowering's
+map of it (cig's `docs/PROGRAMS.md`, section `written`), so a program
+`cigcompile build` made of the file shows the same place, and `--json` gives
+the same `line` and `col`. Text the lowering wrote in place of yours is shown
+as the whole line of yours it stands for.
+
 ### Flags
 
 | flag | does |

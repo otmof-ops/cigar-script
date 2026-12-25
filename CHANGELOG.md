@@ -107,15 +107,32 @@ project follows semantic versioning.
   declares and a mild one also at medium and full, with each of the
   compiler's back ends, and holds the two to the same output, errors, exit
   code and files, and for a burn the same journal and the same files after
-  `cig unburn`. Two things `cigar` says that a compiled program does not are
-  written down in [the roadmap](docs/roadmap.md#compiling): a run-time
-  error's place as written, and the hints for a `.cig` file.
-- **A compiler can show a program's errors as written.**
-  `prepare::Prepared::as_written` reads a program's error output through the
-  map the lowering kept, as `cigar run` does for the program it runs
-  (`run::AsWritten`, which `cigar run` now uses itself). Test:
-  `a_programs_errors_read_as_written_are_what_cigar_run_shows`, over every
-  runtime case.
+  `cig unburn`. One thing `cigar` says that a compiled program does not is
+  written down in [the roadmap](docs/roadmap.md#compiling): the hints for a
+  `.cig` file.
+- **A program shows a run-time error where the file was written, by itself**
+  (otmof-ops/cig-script#339, step C1; cig's decision 0021). The program of a
+  medium or full file carries the file as written and the lowering's map, in
+  its section `written`, and its runtime, which is cig's, shows the place
+  from them. `cigar run` stood between its program and the terminal and
+  rewrote each place in the program's error output; it no longer reads that
+  output, and passes it on as it is.
+  - `cigar run` builds a format 2 program where it built format 1, which has
+    no sections. Its cache names a program by the script and the file as
+    written together, so two files that lower to the same script are two
+    programs.
+  - `cigar run --json` now gives a run-time error's `line` and `col` as
+    written too. It gave the lowered column before, because the reader of
+    error output was not used under `--json`.
+  - For a compiler: `prepare::Prepared::places` is the section's body, to be
+    put into the program it builds. `Prepared::as_written` and
+    `run::AsWritten` are gone. `check::SourceMap::rows` gives the map as
+    rows, and `check::Checked::places` the body.
+  - Test: `a_program_shows_its_errors_as_written_by_itself`, over every
+    runtime case: what `cigar run` says ends with what its program says
+    alone, and that is what the old reader of error output
+    (`tests/common/as_written.rs`, kept as the reference) makes of the same
+    program built without the section.
 - **cig at the commit cig-compile pins.** The `cigscript` dependency moved
   from tag `v1.25.0` past `v1.26.0` to the commit of cig's main that
   cig-compile builds on, named by `rev` as it is there, so that a build of
