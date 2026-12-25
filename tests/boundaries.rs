@@ -1296,6 +1296,150 @@ fn well_typed_run(seed: u64, count: u64) -> (u64, usize, Vec<String>) {
     (count, left_out, wrong)
 }
 
+/// A name the generator takes from outside a function: a built-in's, or one
+/// of the file's functions'.
+fn taken_name(n: &str) -> bool {
+    let builtin = [
+        "len", "str", "repr", "int", "float", "bool", "type_of", "range", "keys", "hide",
+    ];
+    builtin.contains(&n)
+        || n.strip_prefix('f')
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The name a line declares after `word`: `stick NAME`, `roll NAME:`,
+/// `for NAME in`, `pull NAME(`.
+fn declared(l: &str, word: &str) -> Option<String> {
+    let rest = l.strip_prefix(word)?.strip_prefix(' ')?;
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+    Some(rest[..end].to_string())
+}
+
+/// The program of `CIGAR_WELL_TYPED_SEED`, printed: for looking at the one
+/// a run named.
+#[test]
+#[ignore = "prints one program"]
+fn the_program_of_a_seed() {
+    println!(
+        "{}",
+        well_typed::program(from_env("CIGAR_WELL_TYPED_SEED", 20261226))
+    );
+}
+
+#[test]
+fn the_generator_makes_what_it_says() {
+    // Two hundred programs hold every kind of thing the audit is run for.
+    let all: Vec<String> = (0..200)
+        .map(|i| well_typed::program(20261226 + i))
+        .collect();
+    let line = |f: &dyn Fn(&str) -> bool| {
+        all.iter()
+            .filter(|p| p.lines().any(|l| f(l.trim_start())))
+            .count()
+    };
+    let made = [
+        ("a record", line(&|l| l.starts_with("record R"))),
+        ("an enum", line(&|l| l.starts_with("enum E"))),
+        ("a match", line(&|l| l.starts_with("match "))),
+        (
+            "what a variant holds, named",
+            line(&|l| l.starts_with('u') && l.contains('(') && l.ends_with(") => {")),
+        ),
+        ("an impl", line(&|l| l.starts_with("impl I"))),
+        (
+            "a method called on a record",
+            line(&|l| !l.starts_with("pull ") && !l.starts_with("interface ") && l.contains(".m")),
+        ),
+        ("a method picked by the value", line(&|l| l.contains(").m"))),
+        (
+            "a function inside a function",
+            line(&|l| l.starts_with("pull h") && !l.starts_with("pull hide(")),
+        ),
+        (
+            // One line from `pull` to `}`: the file's own functions end
+            // their first line with `{`.
+            "a function inside a function with a name from outside",
+            line(&|l| {
+                l.ends_with('}')
+                    && declared(l, "pull").is_some_and(|n| taken_name(&n) && n != "hide")
+            }),
+        ),
+        (
+            "a function that writes no result",
+            line(&|l| l.starts_with("pull f") && l.ends_with('{') && !l.contains("->")),
+        ),
+        (
+            "what such a function gives, in a typed name",
+            line(&|l| {
+                l.starts_with("stick ")
+                    && l.contains(": ")
+                    && (l.contains("= grow(") || l.contains("= f"))
+            }),
+        ),
+        (
+            "a generic function called",
+            line(&|l| l.contains("same(") && !l.starts_with("pull ")),
+        ),
+        (
+            "a generic record made",
+            line(&|l| l.contains("Box { v:") && !l.contains("snuff Box")),
+        ),
+        (
+            "a generic enum taken apart",
+            line(&|l| l.starts_with("Some(")),
+        ),
+        ("a set", line(&|l| l.contains("Set.of("))),
+        (
+            "a function that may give nothing",
+            line(&|l| l.starts_with("pull q0a(")),
+        ),
+        (
+            "what it gives, met by the bare type in a try",
+            line(&|l| l.starts_with("stick ") && !l.contains("? = ") && l.contains("= q0")),
+        ),
+        (
+            "a map with keys that are numbers",
+            line(&|l| l.contains(": Map<Int, Text>")),
+        ),
+        ("a value piped into a call", line(&|l| l.contains(" >> f"))),
+        (
+            "a built-in called by its name",
+            line(&|l| {
+                !l.starts_with("pull ")
+                    && (l.contains("len(") && !l.contains(".len(")
+                        || l.contains(" str(")
+                        || l.contains("(str("))
+            }),
+        ),
+        (
+            "a parameter with a name from outside",
+            line(&|l| {
+                l.starts_with("pull f")
+                    && l.split_once('(').is_some_and(|(_, ps)| {
+                        ps.split(", ")
+                            .filter_map(|p| p.split_once(':'))
+                            .any(|(n, _)| taken_name(n))
+                    })
+            }),
+        ),
+        (
+            "a variable with a name from outside",
+            line(&|l| {
+                ["stick", "roll"]
+                    .iter()
+                    .any(|w| declared(l, w).is_some_and(|n| taken_name(&n)))
+            }),
+        ),
+        (
+            "a loop variable with a name from outside",
+            line(&|l| declared(l, "for").is_some_and(|n| taken_name(&n))),
+        ),
+    ];
+    let none: Vec<&str> = made.iter().filter(|m| m.1 == 0).map(|m| m.0).collect();
+    assert!(none.is_empty(), "never made: {none:?}\n{made:?}");
+    println!("generator: of 200 programs, {made:?}");
+}
+
 /// The box of #22 that says it as a test: random programs with no type
 /// error in them check, and do not stop on a type when they run. A few
 /// hundred here, ten thousand on a pull request; `CIGAR_WELL_TYPED_COUNT` and
@@ -1314,6 +1458,47 @@ fn well_typed_programs_check_and_run_the_same() {
         count < 100 || left_out > 0,
         "no check was left out in {n} programs"
     );
+}
+
+/// Bodies with a written result, in every shape the ending rule knows,
+/// right and with one path that falls off the end: the right ones check,
+/// and each of the others is refused with `E1217`. A body accepted that can
+/// give nothing is a null past a declared type.
+#[test]
+fn a_body_that_can_fall_off_its_end_is_refused() {
+    let seed = from_env("CIGAR_WELL_TYPED_SEED", 20261226);
+    let count = from_env("CIGAR_BODIES_COUNT", 2000);
+    let (mut right, mut refused, mut wrong) = (0, 0, Vec::new());
+    for i in 0..count {
+        let (src, must_refuse) = well_typed::body(seed.wrapping_add(i));
+        let c = check_file_source(Kind::Cigar, &src, None, None);
+        let codes: Vec<&str> = c.errors.iter().map(|d| d.code).collect();
+        if must_refuse {
+            refused += 1;
+            if !codes.contains(&"E1217") {
+                wrong.push(format!(
+                    "seed {}: a path gives nothing, and the check says {codes:?}\n{src}",
+                    seed.wrapping_add(i)
+                ));
+            }
+        } else {
+            right += 1;
+            if !codes.is_empty() {
+                wrong.push(format!(
+                    "seed {}: every path gives a result, and the check says {codes:?}\n{src}",
+                    seed.wrapping_add(i)
+                ));
+            }
+        }
+        if wrong.len() >= 5 {
+            break;
+        }
+    }
+    println!(
+        "bodies: {right} that end on every path, {refused} with a path that gives nothing, {} wrong",
+        wrong.len()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 /// The same for a night: a million, unless the environment says another

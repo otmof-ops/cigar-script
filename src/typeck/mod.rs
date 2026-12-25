@@ -6437,8 +6437,9 @@ fn ends(ss: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
     ss.iter().any(|s| stmt_ends(s, exits)) || match_ends(ss, exits)
 }
 
-/// Does the condition start with `not <done flag>`: an arm of a lowered `match`?
-fn is_match_arm(s: &Stmt) -> bool {
+/// The done flag of a lowered `match` whose arm this statement is: the
+/// condition starts with `not <done flag>`.
+fn arm_flag(s: &Stmt) -> Option<&str> {
     fn leftmost(e: &Expr) -> &Expr {
         match &e.kind {
             ExprKind::Binary {
@@ -6449,47 +6450,65 @@ fn is_match_arm(s: &Stmt) -> bool {
             _ => e,
         }
     }
-    match s {
-        Stmt::If {
-            branches,
-            otherwise: None,
-            ..
-        } if branches.len() == 1 => matches!(
-            &leftmost(&branches[0].0).kind,
-            ExprKind::Unary { op: UnOp::Not, expr }
-                if matches!(&expr.kind, ExprKind::Ident(n) if n.starts_with("__cg_d"))
-        ),
-        _ => false,
+    let Stmt::If {
+        branches,
+        otherwise: None,
+        ..
+    } = s
+    else {
+        return None;
+    };
+    let [(cond, _)] = branches.as_slice() else {
+        return None;
+    };
+    match &leftmost(cond).kind {
+        ExprKind::Unary {
+            op: UnOp::Not,
+            expr,
+        } => match &expr.kind {
+            ExprKind::Ident(n) if n.starts_with("__cg_d") => Some(n.as_str()),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+/// Is this statement an arm of a lowered `match`?
+fn is_match_arm(s: &Stmt) -> bool {
+    arm_flag(s).is_some()
 }
 
 /// A lowered `match` is a run of `if not done and ... { }` arms with no
 /// `else`; the checker already refuses one that is not exhaustive (E1211), so
 /// when every arm ends the match does too.
 fn match_ends(ss: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
-    let arms: Vec<&Stmt> = ss.iter().filter(|s| is_match_arm(s)).collect();
-    !arms.is_empty()
-        && arms.iter().all(|s| match s {
-            Stmt::If { branches, .. } => {
+    let mut arms = ss.iter().filter(|s| is_match_arm(s)).peekable();
+    arms.peek().is_some()
+        && arms.all(|s| match (s, arm_flag(s)) {
+            (Stmt::If { branches, .. }, Some(flag)) => {
                 let b = &branches[0].1.stmts;
-                ends(b, exits) || guarded_arm_ends(b, exits)
+                ends(b, exits) || guarded_arm_ends(b, flag, exits)
             }
             _ => false,
         })
 }
 
 /// An arm with a guard lowers to `if (guard) { done = true; body }` as the
-/// arm's last statement: where the guard does not hold a later arm takes the
-/// value (the cover check has seen to that), so the arm ends when the body
-/// under the guard does. An arm with no guard sets the flag itself, in front
-/// of its body: an `if` with no `else` at the end of that body is the
-/// body's own, and falling out of it is falling out of the `match`.
-fn guarded_arm_ends(arm: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
-    let Some(Stmt::If {
-        branches,
-        otherwise: None,
-        ..
-    }) = arm.last()
+/// arm's last statement, `done` being the arm's own flag: where the guard
+/// does not hold a later arm takes the value (the cover check has seen to
+/// that), so the arm ends when the body under the guard does. An arm with
+/// no guard sets the flag itself, in front of its body: an `if` with no
+/// `else` at the end of that body is the body's own, and falling out of it
+/// is falling out of the `match`. The last arm of a `match` written inside
+/// the body has the same look with another flag, and is no guard either.
+fn guarded_arm_ends(arm: &[Stmt], flag: &str, exits: Option<&HashSet<usize>>) -> bool {
+    let Some(
+        last @ Stmt::If {
+            branches,
+            otherwise: None,
+            ..
+        },
+    ) = arm.last()
     else {
         return false;
     };
@@ -6499,8 +6518,8 @@ fn guarded_arm_ends(arm: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
     let sets_done = matches!(under.stmts.first(), Some(Stmt::Assign {
         target: AssignTarget::Var(n, _),
         ..
-    }) if n.starts_with("__cg_d"));
-    sets_done && ends(&under.stmts, exits)
+    }) if n == flag);
+    !is_match_arm(last) && sets_done && ends(&under.stmts, exits)
 }
 
 fn stmt_ends(s: &Stmt, exits: Option<&HashSet<usize>>) -> bool {
