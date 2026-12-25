@@ -563,7 +563,7 @@ impl<'a> Lint<'a> {
             let body_at = f.body.span.start.max(f.span.start);
             let header = l.text.get(f.span.start..body_at).unwrap_or("");
             let mut from = header.find('(').map(|i| i + 1).unwrap_or(0);
-            for pn in &f.params {
+            for pn in f.params.iter() {
                 let found = word_at(header, pn, from);
                 match found {
                     Some((s, e)) if own_fn && pn != "self" && !pn.starts_with('_') => {
@@ -639,7 +639,7 @@ impl<'a> Lint<'a> {
             }
             ExprKind::Lambda { params, body } => {
                 self.scoped(|l| {
-                    for p in params {
+                    for p in params.iter() {
                         l.declare(p, e.span, What::Quiet);
                     }
                     match body {

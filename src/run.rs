@@ -163,10 +163,12 @@ pub fn run_file(ctx: &Ctx, path: &Path, f: &RunFlags) -> i32 {
         if let (Some(err), Some(map)) = (err, checked.map.as_ref()) {
             relay(
                 err,
-                &name,
-                map,
-                &checked.source_as_cigscript_saw_it,
-                &checked.source_as_written,
+                AsWritten::new(
+                    &name,
+                    map,
+                    &checked.source_as_cigscript_saw_it,
+                    &checked.source_as_written,
+                ),
             );
         }
         child.wait()
@@ -202,29 +204,51 @@ fn line_col(text: &str, starts: &[usize], at: usize) -> (usize, usize) {
     (line, col)
 }
 
-/// Copy the program's error output, rewriting each place cig shows in the
-/// lowered text (`--> file:L:C`, the line, the caret) to the file as
-/// written. A place in what cigar appended after the file is left as it is.
-fn relay(err: impl Read, name: &str, map: &crate::check::SourceMap, lowered: &str, written: &str) {
-    let (ls, ws) = (line_starts(lowered), line_starts(written));
-    let arrow = format!("  --> {name}:");
-    let mut out = io::stderr();
-    // An error being rewritten: its lowered offset, and where it is written.
-    let mut open: Option<(usize, usize, usize, usize, bool)> = None;
-    let mut reader = BufReader::new(err);
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+/// A program's error output, line by line, with each place cig shows in the
+/// lowered text (`--> file:L:C`, the line, the caret) rewritten to the file
+/// as written. A place in what cigar appended after the file is left as it
+/// is. `cigar run` shows a program's errors through this; a compiler that
+/// built the same text reads its program's errors the same way
+/// ([`crate::prepare::Prepared::as_written`]).
+pub struct AsWritten<'a> {
+    map: &'a crate::check::SourceMap,
+    written: &'a str,
+    lowered: &'a str,
+    /// The offset of each line's start, in the lowered text and as written.
+    ls: Vec<usize>,
+    ws: Vec<usize>,
+    /// What a line that names a place in the file starts with.
+    arrow: String,
+    /// An error being rewritten: its lowered offset, and where it is written.
+    open: Option<(usize, usize, usize, usize, bool)>,
+}
+
+impl<'a> AsWritten<'a> {
+    /// For the file shown as `name`, lowered to `lowered` from `written`.
+    pub fn new(
+        name: &str,
+        map: &'a crate::check::SourceMap,
+        lowered: &'a str,
+        written: &'a str,
+    ) -> AsWritten<'a> {
+        AsWritten {
+            map,
+            written,
+            lowered,
+            ls: line_starts(lowered),
+            ws: line_starts(written),
+            arrow: format!("  --> {name}:"),
+            open: None,
         }
-        let line = String::from_utf8_lossy(&raw);
-        let line = line.trim_end_matches(['\n', '\r']).to_string();
-        if let Some(rest) = line.strip_prefix(&arrow) {
+    }
+
+    /// One line of the output, without its line end, as it is to be shown.
+    pub fn line(&mut self, line: &str) -> String {
+        let (map, written, lowered) = (self.map, self.written, self.lowered);
+        if let Some(rest) = line.strip_prefix(&self.arrow) {
             let mut nums = rest.splitn(2, ':').map(|n| n.trim().parse::<usize>().ok());
             if let (Some(Some(l)), Some(Some(c))) = (nums.next(), nums.next()) {
-                let at = ls.get(l.wrapping_sub(1)).and_then(|&s| {
+                let at = self.ls.get(l.wrapping_sub(1)).and_then(|&s| {
                     let t = lowered.get(s..)?;
                     Some(
                         s + t
@@ -236,32 +260,30 @@ fn relay(err: impl Read, name: &str, map: &crate::check::SourceMap, lowered: &st
                 });
                 if let Some((p, o)) = at.and_then(|p| map.original(p).map(|o| (p, o))) {
                     let own = map.written(p);
-                    let (wl, mut wc) = line_col(written, &ws, o);
+                    let (wl, mut wc) = line_col(written, &self.ws, o);
                     if !own {
                         // Text the lowering wrote: the whole statement.
-                        let text = line_of(written, &ws, wl).unwrap_or_default();
+                        let text = line_of(written, &self.ws, wl).unwrap_or_default();
                         wc = text.chars().take_while(|c| c.is_whitespace()).count() + 1;
                     }
-                    let _ = writeln!(out, "{arrow}{wl}:{wc}");
-                    open = Some((p, o, wl, wc, own));
-                    continue;
+                    self.open = Some((p, o, wl, wc, own));
+                    return format!("{}{wl}:{wc}", self.arrow);
                 }
             }
-            open = None;
-        } else if let Some((p, o, wl, wc, own)) = open {
+            self.open = None;
+        } else if let Some((p, o, wl, wc, own)) = self.open {
             let gutter = line
                 .find(" |")
                 .filter(|&i| line[..i].trim().chars().all(|c| c.is_ascii_digit()));
             match gutter {
                 Some(i) if !line[..i].trim().is_empty() => {
                     // `L | text`: the line as written.
-                    let text = line_of(written, &ws, wl).unwrap_or_default();
-                    let _ = writeln!(out, "{:>w$} | {text}", wl, w = i);
-                    continue;
+                    let text = line_of(written, &self.ws, wl).unwrap_or_default();
+                    return format!("{:>w$} | {text}", wl, w = i);
                 }
                 Some(i) if line[i + 2..].trim_start().starts_with('^') => {
                     // The caret, under the same thing in the line as written.
-                    let text = line_of(written, &ws, wl).unwrap_or_default();
+                    let text = line_of(written, &self.ws, wl).unwrap_or_default();
                     let carets = line[i + 2..].trim().chars().filter(|c| *c == '^').count();
                     let len = if own {
                         let end = map
@@ -275,21 +297,36 @@ fn relay(err: impl Read, name: &str, map: &crate::check::SourceMap, lowered: &st
                     } else {
                         text.trim().chars().count()
                     };
-                    let _ = writeln!(
-                        out,
+                    self.open = None;
+                    return format!(
                         "{} | {}{}",
                         " ".repeat(i),
                         " ".repeat(wc - 1),
                         "^".repeat(len.max(1))
                     );
-                    open = None;
-                    continue;
                 }
                 Some(_) => {}
-                None => open = None,
+                None => self.open = None,
             }
         }
-        let _ = writeln!(out, "{line}");
+        line.to_string()
+    }
+}
+
+/// Copy the program's error output to cigar's own, each place as written.
+fn relay(err: impl Read, mut places: AsWritten<'_>) {
+    let mut out = io::stderr();
+    let mut reader = BufReader::new(err);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim_end_matches(['\n', '\r']);
+        let _ = writeln!(out, "{}", places.line(line));
     }
 }
 

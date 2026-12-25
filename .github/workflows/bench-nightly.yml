@@ -18,13 +18,16 @@ jobs:
     uses: otmof-ops/cig-script/.github/workflows/bench.yml@main
     with:
       mode: nightly
-      # The cig the suite is measured with, sha256 checked: the one cigar is built on.
-      cig-version: "1.25.0"
+      # The cig the suite is measured with, sha256 checked: the release cigar's
+      # pin comes after (Cargo.toml pins a commit of cig's main until the next).
+      cig-version: "1.26.0"
       # What the suite needs beside cig: the CigScript checkout (../CigScript,
       # the compute set and the examples) and this repository's `cigar`.
       prepare: |
         set -eu
-        git clone --depth 1 --branch v1.25.0 https://github.com/otmof-ops/cig-script ../CigScript
+        git init -q ../CigScript
+        git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script 32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea
+        git -C ../CigScript checkout -q FETCH_HEAD
         cargo build --release --locked --bin cigar
         echo "$PWD/target/release" >> "$GITHUB_PATH"
     permissions:

@@ -74,7 +74,10 @@ jobs:
 
       - name: Check out CigScript (for the superset tests)
         run: |
-          git clone --depth 1 --branch v1.25.0 https://github.com/otmof-ops/cig-script ../CigScript
+          # The commit Cargo.toml pins: one that is not a tag is fetched by its name.
+          git init -q ../CigScript
+          git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script 32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea
+          git -C ../CigScript checkout -q FETCH_HEAD
 
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: |
