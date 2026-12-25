@@ -79,6 +79,9 @@ pub struct SourceMap {
     resolved: crate::lower::edits::Applied,
     /// Which layer each `into` and `measure` chose.
     pub layers: Vec<typeck::LayerNote>,
+    /// The file, or a module it uses, writes where the checker cannot follow
+    /// the type: every run-time check is kept.
+    pub keeps_checks: bool,
 }
 
 impl SourceMap {
@@ -189,6 +192,17 @@ pub fn check_file_source(
     check_file_source_deny(kind, source, override_strength, file, Deny::default())
 }
 
+/// For the tests of the checks at boundaries (otmof-ops/cig-compile#34):
+/// the file checked as [`check_file_source`] checks it, with every run-time
+/// check the checker proved kept in the text it gives, as a check that
+/// coughs `E1299 a check that was left out would have failed` if it ever
+/// does. A program that runs the same under both, and never coughs it, had
+/// nothing wrongly left out. Nothing in `cigar` calls this.
+#[doc(hidden)]
+pub fn check_file_source_audit(source: &str, file: Option<&Path>) -> Checked {
+    check_with(Kind::Cigar, source, None, file, Deny::default(), true)
+}
+
 /// `check_file_source`, with some warnings denied (`--deny any`,
 /// `--deny warnings`): a `.cig` file is never held to them.
 pub fn check_file_source_deny(
@@ -197,6 +211,17 @@ pub fn check_file_source_deny(
     override_strength: Option<Strength>,
     file: Option<&Path>,
     deny: Deny,
+) -> Checked {
+    check_with(kind, source, override_strength, file, deny, false)
+}
+
+fn check_with(
+    kind: Kind,
+    source: &str,
+    override_strength: Option<Strength>,
+    file: Option<&Path>,
+    deny: Deny,
+    audit: bool,
 ) -> Checked {
     let modules = RefCell::new(BTreeMap::new());
     let root = file.map(|f| match f.parent() {
@@ -220,6 +245,8 @@ pub fn check_file_source_deny(
         } else {
             deny
         },
+        module: false,
+        audit,
     };
     match kind {
         Kind::Cig => check_cig(source, &env),
@@ -235,7 +262,17 @@ struct Env<'a> {
     modules: &'a RefCell<BTreeMap<String, Module>>,
     name: String,
     deny: Deny,
+    /// The file is a module of the program being checked, not the program.
+    module: bool,
+    /// For the tests: keep each check the checker proved, as one that coughs
+    /// `E1299` if it fails.
+    audit: bool,
 }
+
+/// What a check that was left out coughs when the audit runs it and it
+/// fails. `E1299` is a code for the tests of the checker: no released
+/// program carries this text.
+const LEFT_OUT: &str = "\npull _cg_left_out(v, d, w) { snuff {code: \"E1299\", message: \"E1299 a check that was left out would have failed: \" + w + \" should be \" + _cg_tname(d) + \" and is \" + _cg_what(v)} }\n";
 
 /// What a `.cig` file says in a hint, ahead of what the deeper checker said.
 pub const HINT_PREFIX: &str = "this would be an error at strength medium: ";
@@ -453,10 +490,26 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         }));
     }
 
-    // 4. What the types decided.
-    let applied =
-        crate::phases::phase("typeck", || resolve::apply(&lowered.text, &out.resolutions));
-    let text = applied.text.clone();
+    // 4. What the types decided. A check the checker proved is left out only
+    // when the whole program is checked code that writes nothing the checker
+    // cannot follow: otherwise a typed list may hold what its type does not
+    // say, and every check stays where it was.
+    let keeps_checks = out.keeps_checks
+        || env
+            .modules
+            .borrow()
+            .values()
+            .any(|m| m.mild || m.keeps_checks);
+    let mut resolutions = out.resolutions;
+    if !keeps_checks && !env.module {
+        resolutions.extend(if env.audit { out.audit } else { out.elide });
+    }
+    let applied = crate::phases::phase("typeck", || resolve::apply(&lowered.text, &resolutions));
+    let mut text = applied.text.clone();
+    if env.audit {
+        // After everything else, so no place in the text moves.
+        text.push_str(LEFT_OUT);
+    }
 
     // 5. cig's own check, of what will run.
     let back = |p: usize| lowered.original(applied.original(p));
@@ -533,6 +586,7 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         lowered,
         resolved: applied,
         layers: out.layers,
+        keeps_checks,
     };
     done(effective, text, errors, warnings, program, Some(map))
 }
@@ -558,6 +612,8 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         modules: opts.modules,
         name: name.to_string(),
         deny: Deny::default(),
+        module: true,
+        audit: false,
     };
     let c = check_cigar(src, None, &env);
     let text = &c.source_as_cigscript_saw_it;
@@ -581,6 +637,8 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         exports,
         declared,
         errors: c.errors,
+        mild: c.strength == Strength::Mild,
+        keeps_checks: c.map.as_ref().is_none_or(|m| m.keeps_checks),
     }
 }
 
