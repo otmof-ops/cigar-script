@@ -1,0 +1,15 @@
+strength medium
+# The same one `match` further in.
+enum E { A, B(Int) }
+pull g(e: E) -> Int {
+  match e {
+    A => { snuff 1 }
+    B(n) => {
+      match e {
+        A => { snuff 2 }
+        B(m) => { if m > 3 { snuff m } }
+      }
+    }
+  }
+}
+exhale g(E.B(0))

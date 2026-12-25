@@ -1,0 +1,13 @@
+strength full
+# `eat` is the loop's variable here.
+record Bag { items: List<Int> }
+pull eat(owned b: Bag) -> Int { snuff b.items.len() }
+pull outer(fs: List<(Bag) -> Int>) -> Int {
+  stick bag = Bag { items: [1] }
+  roll t = 0
+  for eat in fs {
+    t += eat(bag)
+  }
+  snuff t + bag.items.len()
+}
+exhale outer([pack(b: Bag) => b.items.len()])

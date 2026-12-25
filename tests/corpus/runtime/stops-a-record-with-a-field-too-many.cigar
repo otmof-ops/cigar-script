@@ -1,0 +1,6 @@
+strength medium
+# A map that answers `has` itself, and holds one thing more than the record.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+stick p: P = loose({has: pack(k) => true, __record: "P", a: 1})
+exhale type_of(p.a)

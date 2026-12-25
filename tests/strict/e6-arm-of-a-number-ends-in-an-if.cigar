@@ -1,0 +1,9 @@
+strength medium
+# The same over a number, in the arm that takes every other value.
+pull g(n: Int) -> Int {
+  match n {
+    1 => { snuff 1 }
+    _ => { if n > 5 { snuff n } }
+  }
+}
+exhale g(2)

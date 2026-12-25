@@ -1,0 +1,8 @@
+strength medium
+# `bool` at the top level is cig's.
+pull a(n: Int) -> Int {
+  pull bool(k: Int) -> Int { snuff k + 1 }
+  snuff bool(n)
+}
+stick t: Bool = bool(1)
+exhale a(1), t

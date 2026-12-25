@@ -1,0 +1,14 @@
+strength medium
+# A Maybe of a text matched as an Any: the name the arm gives is checked where it meets its type.
+pull loose(v: Any) -> Any { snuff v }
+enum Maybe<T> { Some(T), None }
+pull open(m: Any) -> Int {
+  match m {
+    Some(v) => {
+      stick k: Int = v
+      snuff k
+    }
+    _ => { snuff 0 }
+  }
+}
+exhale open(loose(Maybe.Some("text")))

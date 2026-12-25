@@ -1,0 +1,8 @@
+strength medium
+# Called through a name that holds now one function, now another.
+pull make() { snuff 1 }
+pull other() { snuff "text" }
+roll f = make
+f = other
+stick k: Int = f()
+exhale type_of(k)

@@ -290,6 +290,23 @@ fn binding_moves_at_full() {
     run("s5-");
 }
 
+/// A function is the one where its name stands (two of one name, one
+/// inside another, a variable with a function's name): the ownership check
+/// and what a function writes are asked for that one.
+#[test]
+fn a_function_is_the_one_where_its_name_stands() {
+    run("n4");
+}
+
+/// A body gives a result on every path only where every arm and every
+/// branch does: an arm whose body ends in an `if` with no `else` does not
+/// (a guarded arm covered by a later one does), and a file's own `exit`
+/// comes back.
+#[test]
+fn a_body_ends_only_where_every_path_does() {
+    run("e6");
+}
+
 #[test]
 fn closure_capture_borrows_or_moves() {
     run("s6-");

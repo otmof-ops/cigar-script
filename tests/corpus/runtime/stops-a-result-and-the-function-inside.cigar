@@ -1,0 +1,9 @@
+strength medium
+# The snuff of a function written inside another is not the outer one's way out.
+pull outer() {
+  pull inner() { snuff 1 }
+  stick x = inner()
+  snuff "text"
+}
+stick k: Int = outer()
+exhale type_of(k)

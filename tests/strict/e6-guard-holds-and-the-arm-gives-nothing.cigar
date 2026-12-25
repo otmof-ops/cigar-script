@@ -1,0 +1,11 @@
+strength medium
+# Where the guard holds the arm runs and gives nothing; the arm after it is not reached.
+enum E { A, B(Int) }
+pull g(e: E) -> Int {
+  match e {
+    A => { snuff 1 }
+    B(n) if n > 1 => { exhale "x" }
+    B(n) => { snuff 3 }
+  }
+}
+exhale g(E.B(5))

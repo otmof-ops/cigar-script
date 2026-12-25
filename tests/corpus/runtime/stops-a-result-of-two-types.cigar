@@ -1,0 +1,8 @@
+strength medium
+# A function that writes no result and gives a text one way and a number the other: nothing is proven of it.
+pull pick(n: Int) {
+  if n == 0 { snuff "text" }
+  snuff 1
+}
+stick k: Int = pick(0)
+exhale type_of(k)

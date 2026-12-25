@@ -3,16 +3,70 @@
 
 # ----- what a value is
 
+# A map is asked what it holds by its keys, never by a method: a map that
+# holds a function called `has` answers `v.has(...)` itself.
+pull _cg_has(v, key) {
+  for k in v {
+    if k == key { snuff true }
+  }
+  snuff false
+}
+
 pull _cg_is_record(v, name) {
   if type_of(v) != "map" { snuff false }
-  if not v.has("__record") { snuff false }
-  snuff name == null or v.__record == name
+  for k in v {
+    if k == "__record" { snuff name == null or v[k] == name }
+  }
+  snuff false
 }
 
 pull _cg_is_enum(v, name) {
   if type_of(v) != "map" { snuff false }
-  if not v.has("__enum") { snuff false }
-  snuff name == null or v.__enum == name
+  for k in v {
+    if k == "__enum" { snuff name == null or v[k] == name }
+  }
+  snuff false
+}
+
+# A record or an enum by its name alone, with the arguments of its type
+# (`Box<Int>`) left unread. A program that keeps every check believes
+# nothing a check let through, so the name is enough there. Where checks are
+# left out, each use of these two is `_cg_whole_record` and
+# `_cg_whole_enum`, which look at every part.
+pull _cg_named_record(v, name, a) { snuff _cg_is_record(v, name) }
+pull _cg_named_enum(v, name, a) { snuff _cg_is_enum(v, name) }
+
+# The descriptor of a generic type's `i`th argument; `Any` where the type
+# was written without them.
+pull _cg_arg(a, i) {
+  if a == null or i >= a.len() { snuff {k: "any"} }
+  snuff a[i]
+}
+
+# Every item of the list `v` passes `test`, one of the functions that look
+# at a whole record or enum (`_cg_in_<Name>(v, a)`).
+pull _cg_each(v, test, a) {
+  if type_of(v) != "list" { snuff false }
+  for x in v {
+    if not test(x, a) { snuff false }
+  }
+  snuff true
+}
+
+# A descriptor from a table of what a type holds, with the arguments of the
+# type put where its parameters stand.
+pull _cg_put(d, a) {
+  stick k = d.k
+  if k == "arg" { snuff _cg_arg(a, d.i) }
+  if k == "list" or k == "map" or k == "opt" { snuff {k: k, of: _cg_put(d.of, a)} }
+  if (k == "record" or k == "enum") and d.has("args") {
+    roll out = []
+    for x in d.args {
+      out.push(_cg_put(x, a))
+    }
+    snuff {k: k, name: d.name, args: out}
+  }
+  snuff d
 }
 
 pull _cg_variant(v, en, variant) {
@@ -60,7 +114,15 @@ pull _cg_tname(d) {
   if k == "list" { snuff "List<" + _cg_tname(d.of) + ">" }
   if k == "map" { snuff "Map<" + _cg_tname(d.of) + ">" }
   if k == "opt" { snuff _cg_tname(d.of) + "?" }
-  if k == "record" or k == "enum" or k == "sized" { snuff d.name }
+  if k == "sized" { snuff d.name }
+  if k == "record" or k == "enum" {
+    if not d.has("args") { snuff d.name }
+    roll parts = []
+    for x in d.args {
+      parts.push(_cg_tname(x))
+    }
+    snuff d.name + "<" + parts.join(", ") + ">"
+  }
   snuff "a function"
 }
 
@@ -79,8 +141,8 @@ pull _cg_fits(v, d) {
     if t != "int" { snuff false }
     snuff v >= d.lo and v <= d.hi
   }
-  if k == "record" { snuff _cg_is_record(v, d.name) }
-  if k == "enum" { snuff _cg_is_enum(v, d.name) }
+  if k == "record" { snuff _cg_named_record(v, d.name, d.get("args")) }
+  if k == "enum" { snuff _cg_named_enum(v, d.name, d.get("args")) }
   if k == "list" {
     if t != "list" { snuff false }
     if d.of.k == "any" { snuff true }
@@ -151,15 +213,38 @@ pull _cg_trace(v, d, p, root) {
     }
     snuff null
   }
-  if k == "record" and t == "map" and not v.has("__record") and not v.has("__enum") {
-    stick ds = _cg_rdescs()[d.name]
+  # A record: one read from JSON that has no tag yet, or one with the tag
+  # and a part that is not the record's.
+  if k == "record" and t == "map" and not _cg_is_enum(v, null) and (not _cg_is_record(v, null) or _cg_is_record(v, d.name)) {
+    stick ds = _cg_rdescs().get(d.name)
+    if ds == null { snuff null }
+    stick a = d.get("args")
     for f in ds {
-      if not v.has(f) { snuff p + " is missing the field " + f }
-      stick r = _cg_trace(v[f], ds[f], p + "." + f, root)
+      if not _cg_has(v, f) { snuff p + " is missing the field " + f }
+      stick r = _cg_trace(v[f], _cg_put(ds[f], a), p + "." + f, root)
       if r != null { snuff r }
     }
     for f in v {
-      if not ds.has(f) { snuff p + " has no field " + f }
+      if f != "__record" and not ds.has(f) { snuff p + " has no field " + f }
+    }
+    snuff null
+  }
+  if k == "enum" and _cg_is_enum(v, d.name) {
+    stick vs = _cg_edescs().get(d.name)
+    if vs == null { snuff null }
+    if not _cg_has(v, "__variant") { snuff p + " has no variant" }
+    stick tag = v["__variant"]
+    if type_of(tag) != "string" { snuff p + " has " + _cg_what(tag) + " for its variant" }
+    if not vs.has(tag) { snuff d.name + " has no variant " + tag }
+    stick ds = vs[tag]
+    stick a = d.get("args")
+    for f in ds {
+      if not _cg_has(v, f) { snuff p + " is missing the field " + f }
+      stick r = _cg_trace(v[f], _cg_put(ds[f], a), p + "." + f, root)
+      if r != null { snuff r }
+    }
+    for f in v {
+      if f != "__enum" and f != "__variant" and not ds.has(f) { snuff p + " has no field " + f }
     }
     snuff null
   }
@@ -224,13 +309,13 @@ pull _cg_tagged(v, d) {
     snuff out
   }
   if k == "map" and t == "map" {
-    stick out = {}
+    roll out = {}
     for key in v {
-      out.set(key, _cg_tagged(v[key], d.of))
+      out[key] = _cg_tagged(v[key], d.of)
     }
     snuff out
   }
-  if k == "record" and t == "map" and not v.has("__record") {
+  if k == "record" and t == "map" and not _cg_is_record(v, null) {
     stick make = _cg_records()
     if make.has(d.name) { snuff make[d.name](v) }
   }
@@ -242,14 +327,22 @@ pull _cg_tagged(v, d) {
 # A record: checks every field is given once and fits, and returns the
 # tagged map in declaration order.
 pull _cg_record(name, order, given, descs) {
-  stick out = {__record: name}
+  # When as many of the fields given are the record's as the record has,
+  # every one is there; only otherwise is the map walked to find which is
+  # not (`given.has(f)` would ask a field called `has` that holds a function).
+  roll known = 0
+  for f in given {
+    if descs.has(f) { known += 1 }
+  }
+  stick complete = known == order.len()
+  roll out = {__record: name}
   for f in order {
-    if not given.has(f) {
+    if not complete and not _cg_has(given, f) {
       cough {code: "E1205", message: "E1205 `" + name + "` is missing the field `" + f + "`"}
     }
     stick v = given[f]
     if not _cg_fits(v, descs[f]) { cough _cg_why(v, descs[f], name + "." + f) }
-    out.set(f, v)
+    out[f] = v
   }
   for f in given {
     if not descs.has(f) {
@@ -263,7 +356,7 @@ pull _cg_record(name, order, given, descs) {
 # once, and no other.
 pull _cg_named_ok(en, variant, order, given) {
   for f in order {
-    if not given.has(f) {
+    if not _cg_has(given, f) {
       cough {code: "E1208", message: "E1208 `" + en + "." + variant + "` is missing the field `" + f + "`"}
     }
   }
@@ -281,12 +374,12 @@ pull _cg_named_ok(en, variant, order, given) {
 pull _cg_coughed(v) {
   if not _cg_is_record(v, null) and not _cg_is_enum(v, null) { snuff v }
   roll msg = _cg_show(v)
-  if v.has("message") { msg = str(v.message) }
+  if _cg_has(v, "message") { msg = str(v.message) }
   snuff {message: msg, __cg_value: v}
 }
 
 pull _cg_caught(e) {
-  if type_of(e) == "map" and e.has("__cg_value") { snuff e.__cg_value }
+  if type_of(e) == "map" and _cg_has(e, "__cg_value") { snuff e.__cg_value }
   snuff e
 }
 
@@ -297,7 +390,7 @@ pull _cg_caught(e) {
 # writes that catch into the function itself). A `try` of
 # the same function hands the marker on, so it is never a user's cough.
 pull _cg_is_prop(c) {
-  snuff type_of(c) == "map" and c.has("__cg_propagate")
+  snuff type_of(c) == "map" and _cg_has(c, "__cg_propagate")
 }
 
 pull _cg_reraise(c) {
@@ -406,18 +499,19 @@ pull _cg_plain(v) {
   }
   if t != "map" { snuff v }
   if _cg_is_enum(v, null) {
-    stick fields = {}
+    roll fields = {}
+    roll held = 0
     for f in v {
-      if f != "__enum" and f != "__variant" { fields.set(f, _cg_plain(v[f])) }
+      if f != "__enum" and f != "__variant" { fields[f] = _cg_plain(v[f]); held += 1 }
     }
-    if fields.len() == 0 { snuff v.__variant }
-    stick out = {}
-    out.set(v.__variant, fields)
+    if held == 0 { snuff v.__variant }
+    roll out = {}
+    out[v.__variant] = fields
     snuff out
   }
-  stick out = {}
+  roll out = {}
   for f in v {
-    if f != "__record" { out.set(f, _cg_plain(v[f])) }
+    if f != "__record" { out[f] = _cg_plain(v[f]) }
   }
   snuff out
 }
@@ -491,4 +585,81 @@ pull _cg_channel() {
     snuff state.closed
   }
   snuff {send: send, receive: receive, close: close, closed: closed}
+}
+
+# ----- a record's own order in a list's methods (`impl Ord`, `impl Eq`)
+
+# `xs.sort()` by `cmp(a, b)`: a new list, and items that compare equal keep
+# the order they had.
+pull _cg_sorted(xs, cmp) {
+  stick n = xs.len()
+  if n < 2 { snuff xs.slice(0) }
+  stick half = (n - n % 2) / 2
+  stick a = _cg_sorted(xs.slice(0, half), cmp)
+  stick b = _cg_sorted(xs.slice(half), cmp)
+  roll out = []
+  roll i = 0
+  roll j = 0
+  while i < a.len() and j < b.len() {
+    if cmp(b[j], a[i]) < 0 {
+      out.push(b[j])
+      j += 1
+    } else {
+      out.push(a[i])
+      i += 1
+    }
+  }
+  while i < a.len() {
+    out.push(a[i])
+    i += 1
+  }
+  while j < b.len() {
+    out.push(b[j])
+    j += 1
+  }
+  snuff out
+}
+
+# `xs.sort_by(key)` where the key is a record with an order of its own.
+pull _cg_sorted_by(xs, key, cmp) {
+  snuff _cg_sorted(xs, pack(a, b) => cmp(key(a), key(b)))
+}
+
+# `xs.min()` and `xs.max()`: the first of the least, the first of the most,
+# null for a list with nothing in it.
+pull _cg_least(xs, cmp) {
+  roll best = null
+  roll any = false
+  for x in xs {
+    if not any or cmp(x, best) < 0 {
+      best = x
+      any = true
+    }
+  }
+  snuff best
+}
+
+pull _cg_most(xs, cmp) {
+  roll best = null
+  roll any = false
+  for x in xs {
+    if not any or cmp(x, best) > 0 {
+      best = x
+      any = true
+    }
+  }
+  snuff best
+}
+
+# `xs.unique()` by `eq(a, b)`: the first of each, in the order they came.
+pull _cg_distinct(xs, eq) {
+  roll out = []
+  for x in xs {
+    roll seen = false
+    for y in out {
+      if eq(y, x) { seen = true }
+    }
+    if not seen { out.push(x) }
+  }
+  snuff out
 }

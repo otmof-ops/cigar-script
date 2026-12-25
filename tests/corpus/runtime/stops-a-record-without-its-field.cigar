@@ -1,0 +1,6 @@
+strength medium
+# The tag and nothing under it: stopped where it meets the type, not where the field is read.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+stick p: P = loose({__record: "P"})
+exhale p.a

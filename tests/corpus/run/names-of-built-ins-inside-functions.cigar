@@ -1,0 +1,22 @@
+strength medium
+
+record P { a: Int }
+
+# A parameter with its function's own name: the function is still reached as a value.
+pull f(f: Int) -> Int { snuff f + 1 }
+stick g: Any = f
+exhale g(1), f(2)
+
+# Functions inside another that have a built-in's name: the helpers the lowering writes still call cig's.
+pull outer(n: Int) -> Int {
+  pull repr(k: Int) -> Int { snuff k + 1 }
+  pull len(k: Int) -> Int { snuff k + 2 }
+  pull str(k: Int) -> Int { snuff k + 3 }
+  stick held: Any = len
+  snuff repr(n) + len(n) + str(n) + held(n)
+}
+exhale outer(1), P { a: 1 }, str(P { a: 2 }), str(3)
+
+# A name that holds a function, called `str`.
+pull user(str: (Int) -> Int, n: Int) -> Int { snuff str(n) }
+exhale user(pack(v: Int) => v * 2, 4)

@@ -1,0 +1,7 @@
+strength medium
+# A map with a record's tag and a text where the record has a number: the check looks at the fields.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+stick p: P = loose({__record: "P", a: "t"})
+stick n: Int = p.a
+exhale type_of(n)

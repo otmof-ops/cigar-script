@@ -1,0 +1,7 @@
+strength medium
+# A Box of a text, where a Box<Int> is declared.
+pull loose(v: Any) -> Any { snuff v }
+record Box<T> { v: T }
+stick b: Box<Int> = loose(Box { v: "t" })
+stick n: Int = b.v
+exhale type_of(n)

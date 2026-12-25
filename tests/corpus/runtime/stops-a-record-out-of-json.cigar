@@ -1,0 +1,6 @@
+strength medium
+# The same map, read from JSON text.
+record P { a: Int }
+stick p: P = json.parse("{\"__record\": \"P\", \"a\": \"t\"}")
+stick n: Int = p.a
+exhale type_of(n)

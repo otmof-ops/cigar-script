@@ -1,0 +1,11 @@
+strength full
+# A function written inside another borrows the names it reads from around it.
+record Bag { items: List<Int> }
+pull eat(owned b: Bag) -> Int { snuff b.items.len() }
+pull outer() -> Int {
+  stick bag = Bag { items: [1] }
+  pull peek() -> Int { snuff bag.items.len() }
+  stick n = eat(move bag)
+  snuff n + peek()
+}
+exhale outer()

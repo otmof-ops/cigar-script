@@ -1,0 +1,12 @@
+strength medium
+# An enum's tag over a text where the variant carries a number.
+pull loose(v: Any) -> Any { snuff v }
+enum E { A(Int), B }
+stick e: E = loose({__enum: "E", __variant: "A", _0: "t"})
+match e {
+  A(n) => {
+    stick k: Int = n
+    exhale type_of(k)
+  }
+  B => exhale 0
+}

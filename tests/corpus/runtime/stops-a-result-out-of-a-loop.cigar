@@ -1,0 +1,8 @@
+strength medium
+# A snuff inside a for is a way out like any other.
+pull first(xs: List<Text>) {
+  for x in xs { snuff x }
+  snuff 0
+}
+stick k: Int = first(["t"])
+exhale type_of(k)

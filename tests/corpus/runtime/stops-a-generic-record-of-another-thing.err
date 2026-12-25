@@ -1,0 +1,2 @@
+E1210
+b should be Box<Int> and is Box: b.v is Text "t", not Int

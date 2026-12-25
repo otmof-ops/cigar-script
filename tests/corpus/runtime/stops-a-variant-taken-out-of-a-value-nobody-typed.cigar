@@ -1,0 +1,11 @@
+strength medium
+# The same for an enum's variant.
+pull loose(v: Any) -> Any { snuff v }
+enum E { A(Int), B }
+pull first(v: Any) -> Int {
+  match v {
+    A(n) => { snuff n }
+    _ => { snuff 0 }
+  }
+}
+exhale type_of(first({__enum: "E", __variant: "A", _0: "t"}))

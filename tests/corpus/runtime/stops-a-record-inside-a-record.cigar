@@ -1,0 +1,7 @@
+strength medium
+# A whole record that holds one that is not.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+record Q { p: P, xs: List<P> }
+stick q: Q = loose({__record: "Q", p: P { a: 1 }, xs: [{__record: "P", a: null}]})
+exhale q.xs[0].a + 1

@@ -1,0 +1,8 @@
+strength medium
+# The way out reads a name another function sets to a text.
+roll state = 1
+pull get() { snuff state }
+pull set() { state = "text" }
+set()
+stick k: Int = get()
+exhale type_of(k)

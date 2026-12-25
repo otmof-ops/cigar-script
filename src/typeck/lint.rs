@@ -402,7 +402,7 @@ impl<'a> Lint<'a> {
                     while j + 1 < ss.len() && is_arm(&ss[j + 1]) {
                         j += 1;
                     }
-                    if match_ends(&ss[i..=j]) {
+                    if match_ends(&ss[i..=j], None) {
                         ended = Some(j);
                         // the line of the `match` is its first arm's
                         i = j;
@@ -410,7 +410,7 @@ impl<'a> Lint<'a> {
                         i = j;
                     }
                 }
-                _ if stmt_ends(s) => ended = Some(i),
+                _ if stmt_ends(s, None) => ended = Some(i),
                 _ => {}
             }
             i += 1;
@@ -601,7 +601,18 @@ impl<'a> Lint<'a> {
 
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
-            ExprKind::Ident(n) => self.read(n),
+            ExprKind::Ident(n) => {
+                self.read(n);
+                // The lowering writes `_cg_show(` where a file says `str(`,
+                // and the checker puts the call back where `str` is a name
+                // of the file's: such a name counts as read.
+                if n == "_cg_show" {
+                    let own = self.scopes.iter().rev().find_map(|s| s.get("str").copied());
+                    if let Some(id) = own {
+                        self.decls[id].used = true;
+                    }
+                }
+            }
             ExprKind::Str(parts) => {
                 for p in parts {
                     if let StrPiece::Expr(x) = p {

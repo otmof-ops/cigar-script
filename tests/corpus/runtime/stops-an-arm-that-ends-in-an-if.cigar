@@ -1,0 +1,11 @@
+strength medium
+# The arm for `B` ends in an `if` with no `else`: the function can fall out of the `match`.
+enum E { A, B(Int) }
+pull g(e: E) {
+  match e {
+    A => { snuff 1 }
+    B(n) => { if n > 1 { snuff n } }
+  }
+}
+stick k: Int = g(E.B(0))
+exhale "still here", k

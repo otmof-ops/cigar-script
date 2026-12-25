@@ -1,0 +1,8 @@
+strength medium
+# After the file's own `exit` the value may still be null.
+pull exit(n: Int) { exhale "not really" }
+pull need(v: Int?) -> Int {
+  if v == null { exit(1) }
+  snuff v
+}
+exhale need(null)

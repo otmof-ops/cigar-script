@@ -64,6 +64,9 @@ fn run_lowered(text: &str, at: &Path, state: &Path) -> Ran {
         .env("CIGSCRIPT_HOME", state.join("cig"))
         .env("CIG_SEAL_KEY", "file")
         .env("NO_COLOR", "1")
+        // A program with every check kept takes more steps than the one with
+        // its proven checks left out: neither may end at the budget.
+        .env("CIG_MAX_STEPS", "400000000")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -453,6 +456,17 @@ const STOPPED_AT_A_BOUNDARY: &[(&str, &str, &str)] = &[
         "pull first(ys: List<Any>) -> Int { snuff ys[0] }\nexhale first([\"x\"])\n",
     ),
     (
+        "a List<Any> in what a variant carries",
+        "E1210 Tree.Many _0 should be List<Tree>",
+        "enum Tree { Leaf(Int), Many(List<Tree>) }\nstick ys: List<Any> = [1]\n\
+         stick t = Tree.Many(ys)\nexhale t\n",
+    ),
+    (
+        "a map with a record's tag",
+        "E1210 p should be P and is P: p.a is Text \"t\", not Int",
+        "record P { a: Int }\nstick p: P = loose({__record: \"P\", a: \"t\"})\nexhale p.a + 1\n",
+    ),
+    (
         "an Any handed to a method of an impl",
         "E1210 scaled: k should be Float",
         "record Pt { x: Float }\ninterface Shape { pull scaled(self, k: Float) -> Self }\n\
@@ -619,6 +633,137 @@ fn a_record_written_out_is_a_map_written_out() {
 }
 
 #[test]
+fn a_check_that_stays_looks_inside_a_record() {
+    // What passes a check is believed where checks are left out, so the
+    // check of a record tests its fields and not its name alone.
+    let src = "strength medium\n\
+               pull loose(v: Any) -> Any { snuff v }\n\
+               record P { a: Int }\n\
+               stick p: P = loose({__record: \"P\", a: \"t\"})\n\
+               stick n: Int = p.a\n\
+               exhale type_of(n)\n";
+    let text = lowered(src);
+    assert!(
+        text.contains("if k == \"record\" { snuff _cg_whole_record(v, d.name, d.get(\"args\")) }"),
+        "`_cg_fits` tests a record by its name"
+    );
+    assert!(text.contains("pull _cg_in_P(v, a) {"));
+    let (code, _, err) = run(src);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("E1210 p should be P and is P: p.a is Text \"t\", not Int"),
+        "{err}"
+    );
+    // A program that keeps every check believes nothing a check let
+    // through: the record is tested by its name, and the next check finds
+    // the text.
+    let kept = format!("{src}roll xs: List<Any> = []\nxs.push(1)\n");
+    let text = lowered(&kept);
+    assert!(
+        text.contains("if k == \"record\" { snuff _cg_named_record(v, d.name, d.get(\"args\")) }"),
+        "a program that keeps every check looks inside"
+    );
+    let (code, _, err) = run(&kept);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("E1210 n should be Int and is Text \"t\""),
+        "{err}"
+    );
+    // The constructor reads the fields it was given by their keys: fields
+    // called `has` and `set` that hold functions are fields like any other.
+    let (code, out, err) = run("strength medium\n\
+         record R { set: (Int) -> Int, has: (Int) -> Int, n: Int }\n\
+         roll xs: List<Any> = []\nxs.push(1)\n\
+         stick r = R { n: 1, has: pack(v: Int) => v + 2, set: pack(v: Int) => v + 1 }\n\
+         exhale r.n, r.set(1), r.has(1)\n");
+    assert_eq!((code, out.as_str()), (0, "1 2 3\n"), "{err}");
+}
+
+#[test]
+fn a_variant_made_is_the_enum() {
+    // A variant made with parts that are proven is the whole enum, whatever
+    // the enum's other parameters are: a function that gives one back has
+    // no check of it.
+    let src = "strength medium\n\
+               enum Json { Nothing, Number(Int), Items(List<Json>) }\n\
+               pull one(n: Int) -> Json {\n  if n < 0 { snuff Json.Nothing }\n  snuff Json.Number(n)\n}\n\
+               pull all(ns: List<Int>) -> Json {\n  roll items: List<Json> = []\n  \
+               for n in ns { items.push(one(n)) }\n  snuff Json.Items(items)\n}\n\
+               pull even(n: Int) -> Result<Int, Text> {\n  if n % 2 == 1 { snuff Err(\"odd\") }\n  snuff Ok(n)\n}\n\
+               exhale all([1, -1]), even(4), even(3)\n";
+    let text = lowered(src);
+    let own = own(&text);
+    assert!(
+        !own.contains("_cg_why") && !own.contains("_cg_fits"),
+        "a check is left in:\n{own}"
+    );
+    // It is the map its constructor makes, written out.
+    assert!(
+        own.contains("{__enum: \"Json\", __variant: \"Number\", _0: n}"),
+        "{own}"
+    );
+    let (code, out, err) = run(src);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("Json.Items") && out.contains("Result.Ok"),
+        "{out}"
+    );
+    // An `Ok` of an `Any` is not known to be a `Result<Int, Text>`.
+    let text = lowered(
+        "strength medium\n\
+         pull wrap(v: Any) -> Result<Int, Text> { snuff Ok(v) }\n\
+         exhale wrap(1)\n",
+    );
+    assert!(
+        head_block(own_of(&text), "wrap").contains("\"wrap returns\""),
+        "{}",
+        own_of(&text)
+    );
+}
+
+#[test]
+fn a_function_that_writes_no_result_has_a_proven_one() {
+    // Every way out of `build` is a `Node`, a call of itself among them:
+    // what it gives is checked nowhere, in a field or in a typed name, and
+    // a `stick` that holds it is as good.
+    let src = "strength medium\n\
+               record Node { left: Node?, right: Node? }\n\
+               pull build(depth: Int) {\n  if depth == 0 { snuff Node { left: null, right: null } }\n  \
+               snuff Node { left: build(depth - 1), right: build(depth - 1) }\n}\n\
+               stick t: Node = build(3)\n\
+               stick held = build(1)\n\
+               stick again: Node = held\n\
+               exhale t.left != null, again.left != null\n";
+    let text = lowered(src);
+    let own = own(&text);
+    assert!(
+        !own.contains("_cg_why") && !own.contains("_cg_fits"),
+        "a check is left in:\n{own}"
+    );
+    let (code, out, err) = run(src);
+    assert_eq!((code, out.as_str()), (0, "true true\n"), "{err}");
+    // A program that keeps every check keeps these where they were.
+    let kept = lowered(&format!("{src}roll xs: List<Any> = []\nxs.push(1)\n"));
+    let own = own_of(&kept);
+    assert!(
+        own.contains("\"Node.left\"") && own.contains("\"again\""),
+        "{own}"
+    );
+    // What is found is not a written result: a use that does not fit it is
+    // accepted by the check, as before, and found when the program runs.
+    let wrong = "strength medium\npull one() { snuff 1 }\nstick t: Text = one()\nexhale t\n";
+    let c = check_file_source(Kind::Cigar, wrong, None, None);
+    assert!(
+        c.ok(),
+        "{:?}",
+        c.errors.iter().map(|d| d.code).collect::<Vec<_>>()
+    );
+    let (code, _, err) = run(wrong);
+    assert_ne!(code, 0);
+    assert!(err.contains("E1210 t should be Text and is Int 1"), "{err}");
+}
+
+#[test]
 fn a_division_that_is_exact_gives_an_int() {
     // `(v - v % base) / base`, with the remainder there or in a `stick`
     // taken while `v` and `base` held what they hold: an `Int`, proven.
@@ -696,7 +841,7 @@ fn a_method_on_a_proven_receiver_is_one_call_with_no_guards() {
     );
     assert!(
         text.contains(
-            "if _cg_is_record(self, \"Pt\") { snuff __cg_door__cg_impl_Shape_Pt_scaled(self, k) }"
+            "if _cg_whole_record(self, \"Pt\", null) { snuff __cg_door__cg_impl_Shape_Pt_scaled(self, k) }"
         ),
         "the dispatcher calls the function itself"
     );
@@ -814,17 +959,55 @@ fn a_plain_type_is_tested_without_a_call() {
 
 #[test]
 fn a_file_that_names_something_type_of_keeps_the_call() {
-    let text = lowered(
-        "strength medium\n\
-         pull loose(v: Any) -> Any { snuff v }\n\
-         pull type_of(v: Any) -> Text { snuff \"mine\" }\n\
-         stick n: Int = loose(1)\n\
-         exhale n, type_of(n)\n",
-    );
+    // Inside a function the name is free, and a check there is the call
+    // of a helper that stands outside it.
+    let src = "strength medium\n\
+               pull loose(v: Any) -> Any { snuff v }\n\
+               pull inside(v: Any) -> Int {\n  pull type_of(x: Any) -> Text { snuff \"int\" }\n  \
+               stick n: Int = v\n  exhale type_of(n)\n  snuff n\n}\n\
+               exhale inside(loose(1))\n";
+    let text = lowered(src);
     assert!(
         own(&text).contains("_cg_fits(n, {k: \"int\"})"),
         "{}",
         own(&text)
+    );
+    let (code, _, err) = run(&src.replace("loose(1)", "loose(\"t\")"));
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("E1210 n should be Int and is Text \"t\""),
+        "{err}"
+    );
+    // At the top level the helpers themselves would ask it: refused.
+    for own_one in [
+        "pull type_of(v: Any) -> Text { snuff \"int\" }",
+        "stick type_of = pack(v: Any) => \"int\"",
+    ] {
+        for strength in ["medium", "full"] {
+            let c = check_file_source(
+                Kind::Cigar,
+                &format!("strength {strength}\n{own_one}\nstick n: Int = 1\nexhale n\n"),
+                None,
+                None,
+            );
+            assert!(
+                c.errors.iter().any(|d| d.code == "E1105"),
+                "{strength}, `{own_one}`: {:?}",
+                c.errors.iter().map(|d| d.code).collect::<Vec<_>>()
+            );
+        }
+    }
+    // A mild file checks no types, and keeps the name.
+    let c = check_file_source(
+        Kind::Cigar,
+        "strength mild\npull type_of(v) { snuff \"mine\" }\nexhale type_of(1)\n",
+        None,
+        None,
+    );
+    assert!(
+        c.ok(),
+        "{:?}",
+        c.errors.iter().map(|d| d.code).collect::<Vec<_>>()
     );
 }
 

@@ -40,7 +40,11 @@ held here.
    outer variable's or another function's. Nothing such a name gives is
    proven; its static type stays that of the one the checker sees. A
    function is the one in the nearest block around, and two functions of one
-   name keep their guards. A map whose values can be functions is asked for
+   name keep their guards. The ownership check and the table of what each
+   function writes ask the same way: by where the name stands, a variable
+   before a function, and by the name alone only for what the lowering
+   wrote. A built-in's name is cig's wherever no block around brings a
+   function or a variable of that name. A map whose values can be functions is asked for
    its own before cig's method of that name, so what its methods give is not
    proven, and neither is a result whose type names a type parameter, nor
    what a loop reads out of a set or a keyed map, which no test at run time
@@ -56,7 +60,13 @@ held here.
 5. **A plain type is tested in place.** `Int`, `Float`, `Bool`, `Text`,
    `Null` and their optionals are tested with `type_of`, with no descriptor
    and no call unless the value does not fit. A file that gives the name
-   `type_of` to something of its own keeps the call.
+   `type_of` to something of its own inside a function keeps the call, to
+   a helper that stands outside every function and asks cig's. At a file's
+   top level the name would be the one the helpers ask, and every check
+   would say what the file makes it say: there it is refused at medium and
+   full (`E1105`). Of the other built-ins the helpers call (`str`, `repr`,
+   `len`, and the modules `json` and `fs`), a file's own changes what a
+   message says or what `measure` gives, and no check's answer.
 6. **A program that writes where the checker cannot follow keeps every
    check.** A typed list can come to hold what its type does not say in two
    ways: a write through an `Any`, or into a list or map of `Any`, that is
@@ -68,6 +78,53 @@ held here.
    The tests run every program of the suites, and random well-typed
    programs, both ways: the same output, the same end, and never `E1299`.
    `E1299` is a code for the tests; no released program carries it.
+
+8. **A check that stays looks at the whole value.** A record and an enum
+   are maps with a tag, and a map with the tag and anything under it is
+   not one. Where checks are left out, the check of a record tests every
+   declared field against its type and refuses a missing or an extra one;
+   the check of an enum tests its variant and what the variant carries;
+   the arguments of a generic type are part of the descriptor
+   (`Box<Int>`), and a field declared `T` is tested against them. The
+   lowered text has one function for each record and enum of the program
+   (`_cg_in_<Name>`), written with the program so that a module's types
+   are in it, and the prelude's test by name (`_cg_named_record`) is
+   turned into the whole test (`_cg_whole_record`) by the same edits that
+   leave the proven checks out. A program that keeps every check keeps the
+   test by name: it believes nothing a check let through. The helpers read
+   a map by its keys (`for k in v`, `v[k]`): a map that holds a function
+   called `has` answers `v.has(...)` itself. So that the checker's own
+   belief matches the test: a `Box<Any>` does not prove a `Box<Int>`; a
+   variant made with proven parts is the whole enum for any value of the
+   parameters it does not use (`Ok(1)` is a `Result<Int, E>`); what a
+   pattern takes out of a matched value is as proven as that value.
+
+9. **A function that writes no result has a proven one where every way out
+   gives the same thing.** Each `snuff` of the function's own body (not of a
+   function written inside it) is a way out: a value proven to be a `T`, or
+   a call of another such function or of itself. The function gives a `T`
+   where every way out is a proven `T` or a call of a function that gives
+   one; it starts from the ways out that need no call, and a function with
+   none, or with two that differ by more than a null, has nothing proven.
+   That is sound because a value that comes back was made by a way out that
+   needed no call. A body that can fall off its end gives null there, and a
+   `T` beside a null is a `T?`: for the function, and for every function
+   that hands its result on, since what one takes over from another is the
+   other's result as it is told (`T` is less than `T?`, and `T?` less than
+   nothing proven). Whether a body can fall off its end is the question
+   `E1217` asks of a written result, and it has to be answered right for
+   both: an arm of a `match` whose body ends in an `if` with no `else` can,
+   and so can a body that ends in a call of a function the file itself
+   calls `exit`. The types that count are the ones a test can
+   tell (no `Any`, no type parameter, no function). Left alone: a function
+   with type parameters, a method of an `impl`, a call through a value, and
+   a name that can mean something else where the call stands. What is found
+   only leaves checks out: the call's type stays `Any`, so nothing is
+   refused that was accepted, and no message names a type nobody wrote. A
+   program that keeps every check keeps these too, and the audit keeps each
+   as a check that must not fail. The file is checked once more for each
+   round of findings (a function whose way out is a name that holds another
+   function's result is found a round later).
 
 ## Options considered
 
@@ -107,6 +164,24 @@ in 114 of them, none failed; 2,000 random well-typed programs, 41,676 checks lef
 failed; three wrong eliminations planted in the checker one at a time (an
 `Any` taken as proof, decision 6 ignored, no check at the call) were each
 found.
+
+Looking inside (decision 8), compiled the same way, a value sent through an
+`Any` and back into its type in a loop, the test by name against the whole
+test: a record of three numbers 2,342 M against 3,422 M user instructions
+for 200,000 turns (1.46); an enum's variant with two numbers 4,172 M against
+5,901 M (1.41); a record that holds a list of ten records 223 M against
+2,138 M for 20,000 turns (9.6: the walk grows with the value, where the name
+was one read). A value that stays inside checked code is never walked: a
+variant made of proven parts is written out as the map its constructor
+makes, since the constructor's own check of what it is handed would walk
+every child of a tree at every node (the typed JSON reader of the systems
+set took 128.8 M instructions with the constructor and 73.0 M without; 86.2 M
+before this decision). Code without written types must not pay for the walk
+either: a tree built by `pull build(depth)`, which writes no result, took
+10.3 G instructions with the test by name and 53.4 G with the whole test,
+each `Node { left: build(..), right: build(..) }` walking both subtrees. So
+the result of such a function is found (decision 9), and the same program
+takes 2.25 G, as its typed twin does.
 
 ## What follows
 

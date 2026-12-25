@@ -1,0 +1,12 @@
+strength medium
+# A Maybe of a text where a Maybe<Int> is declared: stopped before the match takes it apart.
+pull loose(v: Any) -> Any { snuff v }
+enum Maybe<T> { Some(T), None }
+stick m: Maybe<Int> = loose(Maybe.Some("text"))
+match m {
+  Some(v) => {
+    stick k: Int = v
+    exhale type_of(k)
+  }
+  None => exhale 0
+}

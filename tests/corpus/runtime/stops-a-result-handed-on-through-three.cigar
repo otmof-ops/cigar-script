@@ -1,0 +1,10 @@
+strength medium
+# Three functions that call each other; one of them can fall off its end.
+pull g(n: Int) { if n > 0 { snuff "t" } }
+pull h(n: Int) { snuff f(n) }
+pull f(n: Int) {
+  if n == 3 { snuff h(1) }
+  snuff g(n)
+}
+stick k: Text = h(0)
+exhale "still here", k

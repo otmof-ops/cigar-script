@@ -1,0 +1,10 @@
+strength medium
+# Both branches give a result.
+enum E { A, B(Int) }
+pull g(e: E) -> Int {
+  match e {
+    A => { snuff 1 }
+    B(n) => { if n > 1 { snuff n } else { snuff 0 } }
+  }
+}
+exhale g(E.B(0))

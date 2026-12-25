@@ -1,0 +1,8 @@
+strength medium
+# Five thousand records, each in the next: the check cannot reach the end, and stops.
+pull loose(v: Any) -> Any { snuff v }
+record N { next: N? }
+roll n: Any = null
+for i in 0..5000 { n = {__record: "N", next: n} }
+stick d: N = n
+exhale "passed"

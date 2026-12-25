@@ -1,0 +1,6 @@
+strength medium
+# The second of two: the path names it.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+stick ps: List<P> = loose([P { a: 1 }, {__record: "P", a: "t"}])
+exhale ps[1].a + 1

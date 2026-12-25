@@ -1,0 +1,20 @@
+strength medium
+
+pull loose(v: Any) -> Any { snuff v }
+pull next(n: Int) -> Int { snuff n + 1 }
+
+# A part of a keyed assignment that is checked where it is given: the check is written after the statement.
+stick v = loose(3)
+roll m: Map<Int, Text> = {}
+m[next(v)] = "n=${v}"
+m[1] = "one"
+exhale m, m[4]
+
+# A variable called `str` shown by `exhale`: it is the variable, read with a key.
+pull shown(n: Int) -> Int {
+  roll str: Map<Int, Text> = {}
+  str[n] = "kept"
+  exhale str[n], str.len()
+  snuff n
+}
+exhale shown(2)

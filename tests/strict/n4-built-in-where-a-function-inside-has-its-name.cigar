@@ -1,0 +1,8 @@
+strength medium
+# `int` at the top level is cig's: the function of that name is inside `a`.
+pull a() -> Text {
+  pull int(k: Any) -> Text { snuff "t" }
+  snuff int(1)
+}
+stick n: Text = int("5")
+exhale type_of(n), a()
