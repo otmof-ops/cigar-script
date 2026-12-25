@@ -1190,15 +1190,19 @@ the data already has (`r.match` from parsed JSON, the `.layer` of a box).
 | `use`, `pub` | modules, exports | medium | a name (`use tools`) or a declaration (`pub pull`) follows |
 | `into`, `measure` | `into` and `measure` on built-in types | medium | `a into b`, `measure x`, or `for` follows (`into for T = ...`) |
 | `owned`, `borrow`, `move` | ownership | full | a name follows (`owned x`, `move x`) |
-| `parallel`, `channel` | concurrency | full | `parallel(...) for`, `channel<T>(` |
+| `parallel`, `channel` | concurrency | full | `parallel(...) for`, `within parallel(n) {`, `channel<T>(` (`pull parallel(x) {` declares a function of that name) |
 | `within`, `layer` | context blocks, new layers | full | a name follows (`within retry(3) {`, `layer audit {`) |
 | `foreign`, `unchecked` | calls into Rust and C, unchecked blocks | full (not built) | a signature, or `{`, follows |
 
 Three places are never keywords:
 
-- **after `.` or `?.`**: `r.match`, `box.layer`, `x.use(1)`;
+- **after `.` or `?.`**: `r.match`, `box.layer`, `x.use(1)`, and `m.into` in
+  any statement (`exhale m.into, n`; `m.into into seen` appends the field);
 - **as a key** of a map, a record literal or a record's fields: `{layer: 1}`,
   `Rule { match: "go" }`;
+- **`owned` or `borrow` with no name after it** in a parameter list:
+  `pull f(borrow)` has a parameter named `borrow` (`E1105` at full, where the
+  word is reserved, and `W1234` below);
 - **inside a string or a comment**, as everywhere.
 
 A word that is neither a keyword by its shape nor in those places is a name,

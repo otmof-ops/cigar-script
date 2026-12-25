@@ -1134,7 +1134,11 @@ impl<'a> L<'a> {
                 continue;
             }
             let mut mode = Mode::Shared;
-            if self.is_word(j, "owned") || self.is_word(j, "borrow") {
+            // `owned x` and `borrow x` are the modes; `owned` or `borrow`
+            // with no name after it is a parameter of that name (#22 D1).
+            if (self.is_word(j, "owned") || self.is_word(j, "borrow"))
+                && self.ident(j + 1).is_some()
+            {
                 if self.strength != Strength::Full {
                     // The gate reports it; keep reading.
                 }
@@ -1370,7 +1374,11 @@ impl<'a> L<'a> {
                         depth += 1;
                     } else if Self::is_close(&k) {
                         depth -= 1;
-                    } else if depth == 0 && self.is_word(j, "into") {
+                    } else if depth == 0
+                        && self.is_word(j, "into")
+                        // After a `.` it is the field of that name (#22 D1).
+                        && !(j > i && matches!(self.k(j - 1), T::Dot | T::SafeDot))
+                    {
                         self.e.open(self.sp(i).start, "_cg_layer_into(");
                         self.e.replace(self.sp(j).start, self.sp(j).end, ",");
                         self.e.close(self.sp(e - 1).end, ")");

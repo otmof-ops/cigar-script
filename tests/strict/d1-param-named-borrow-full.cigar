@@ -1,0 +1,5 @@
+strength full
+pull f(borrow) {
+  snuff borrow
+}
+exhale f(1)

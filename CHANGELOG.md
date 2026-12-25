@@ -8,6 +8,16 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Three words were keywords where their syntax does not begin (#22, D1).**
+  Every reserved word was tried in every place a name can stand, at each
+  strength (595 programs); three places read a name as the keyword:
+  `m.into` in a statement with more after it (`exhale m.into, n` was `E200`
+  at medium and full), a parameter named `owned` or `borrow` at medium
+  (`pull f(borrow)` was `E301`), and a function named `parallel` at mild and
+  medium (`pull parallel(x) {` was `E1101`, read as `within parallel`). Each
+  is the name now; `a into b`, `owned x` and `within parallel(n) {` are
+  unchanged. Test: `reserved_words_are_names_after_dot_and_as_keys`.
+
 - **A container holds what its type says, and an operator takes what cig's
   takes (#22, S1 and S2).** Found beside the two holes the issue names, each
   a program that checked and then stopped with `E1210` or `E403`:

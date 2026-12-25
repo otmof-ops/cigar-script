@@ -221,11 +221,15 @@ fn keyword_shape(tokens: &[Token], i: usize, word: &str, lenient: bool) -> bool 
         "unchecked" => matches!(next, Some(TokenKind::LBrace)),
         "parallel" => {
             matches!(next, Some(TokenKind::LParen))
-                && closing(tokens, i + 1).is_some_and(|c| {
-                    matches!(
-                        kind_at(tokens, c + 1),
-                        Some(TokenKind::For | TokenKind::LBrace)
-                    )
+                && closing(tokens, i + 1).is_some_and(|c| match kind_at(tokens, c + 1) {
+                    Some(TokenKind::For) => true,
+                    // `within parallel(4) { ... }` is the context. With no
+                    // `within` before it, `parallel(x) { ... }` is the head
+                    // of a function of that name (`pull parallel(x) { ... }`).
+                    Some(TokenKind::LBrace) => {
+                        i > 0 && matches!(&tokens[i - 1].kind, TokenKind::Ident(w) if w == "within")
+                    }
+                    _ => false,
                 })
         }
         "channel" => {

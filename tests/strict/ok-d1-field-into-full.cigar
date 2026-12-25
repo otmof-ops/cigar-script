@@ -1,0 +1,7 @@
+strength full
+stick m = {into: 1}
+exhale m.into, m?.into, m["into"], "${m.into}"
+roll n = {into: 1, other: 2}
+n.into = 2
+n.into += 1
+exhale n.into, n.other
