@@ -17,14 +17,33 @@ project follows semantic versioning.
   is compared and how each number is made). `report.py` renders the paper from the
   rows and `check.py` computes all of it again. Nothing in `cigar` changes.
 
+- **The random programs make more, and a second kind says what must be
+  refused (#22).** `tests/common/well_typed.rs` now also makes enums and
+  `match`, interfaces with `impl`s, functions inside functions, generic
+  functions, records and enums, sets, maps with keys that are numbers,
+  pipes, built-ins called by their names, functions that write no result
+  (some that may give nothing, handed on through two and three functions),
+  and gives a function's own names the names of built-ins and of the
+  file's other functions, so that names hide each other. A second
+  generator (`well_typed::body`) writes one function with a declared
+  result whose body is a nest of ways to end, right or with one path that
+  gives nothing: the right ones have to check and the others to be refused
+  with `E1217` (`a_body_that_can_fall_off_its_end_is_refused`, 2,000 with
+  the suite, `CIGAR_BODIES_COUNT` for more). Five faults planted one at a
+  time in the checker were each found within 10,000 of them. They found a
+  keyed assignment with a checked part that was refused, and an arm that
+  ends in a `match` (both below).
+
 - **A body that can fall off its end is found where it was missed (#22).**
-  Two ways a null got past a declared type, each closed:
+  Three ways a null got past a declared type, each closed:
   - an arm of a `match` whose body ends in an `if` with no `else`
     (`B(n) => { if n > 1 { snuff n } }`) passed for an arm that always
     gives a result, because an arm with a guard lowers to the same shape. A
     function declared `-> Int` with such an arm was accepted and gave null;
     it is `E1217` now. An arm with a guard is still covered by the arm
     after it;
+  - an arm whose last statement is a `match` passed when that `match`'s last
+    arm gave a result, whatever its other arms did;
   - a call of `exit` ended a body whatever `exit` was. A file's own
     `pull exit(n: Int)` comes back: a body that ends in it is `E1217`, and a
     value tested for null in front of it is not taken to be there after.

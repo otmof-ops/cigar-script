@@ -17,12 +17,16 @@
 #
 # An earlier run is set beside this one when results/before/numbers.json exists: the template may then
 # quote it as {{earlier:before:KEY}}.
+# The issues' numbers come from bench/systems/issues.json when it exists ({"NAME": "otmof-ops/...#N", ...}):
+# the template's {{issue:NAME}} places are filled from it, and stay as they are written without it.
 #
 # RENDER_ONLY=1 skips run.py and renders and checks the rows already in results/NAME.
+# KEEP_WORK=1 leaves RUN-FOLDER/work (the builds, inputs and expected outputs) in place, so that one part can be
+# run again by hand (`run.py --out RUN-FOLDER ... PART`) without building everything again.
 here=$(cd "$(dirname "$0")" && pwd) || exit 2
 root=$(cd "$here/../.." && pwd) || exit 2
 if [ "$#" -lt 5 ]; then
-  sed -n '5,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '5,25p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 name=$1; run=$2; bin=$3; zig=$4; rustc=$5; shift 5
@@ -31,13 +35,17 @@ mkdir -p "$results" || exit 2
 if [ -z "${RENDER_ONLY:-}" ]; then
   python3 "$here/run.py" --out "$run" --cig-bin "$bin" --zig "$zig" --rustc "$rustc" "$@" all || exit 1
   cp "$run/rows.jsonl" "$results/rows.jsonl" || exit 1
-  rm -rf "$run/work"
+  [ -n "${KEEP_WORK:-}" ] || rm -rf "$run/work"
 fi
 earlier=()
 if [ "$name" != before ] && [ -f "$here/results/before/numbers.json" ]; then
   earlier=(--earlier before "$here/results/before/numbers.json")
 fi
+issues=()
+if [ -f "$here/issues.json" ]; then
+  issues=(--issues "$here/issues.json")
+fi
 python3 "$here/report.py" --rows "$results/rows.jsonl" --numbers "$results/numbers.json" \
-    --render "$here/systems-speed.template.md" "$root/docs/systems-speed.md" "${earlier[@]}" || exit 1
+    --render "$here/systems-speed.template.md" "$root/docs/systems-speed.md" "${earlier[@]}" "${issues[@]}" || exit 1
 python3 "$here/check.py" --rows "$results/rows.jsonl" --numbers "$results/numbers.json" \
-    --render "$here/systems-speed.template.md" "$root/docs/systems-speed.md" "${earlier[@]}"
+    --render "$here/systems-speed.template.md" "$root/docs/systems-speed.md" "${earlier[@]}" "${issues[@]}"

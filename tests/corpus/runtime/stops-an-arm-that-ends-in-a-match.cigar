@@ -1,0 +1,19 @@
+strength medium
+# The arm's last statement is a `match` whose first arm can give nothing: the function can fall out of both.
+pull g(n: Int, xs: List<Int>) {
+  match n {
+    0 => {
+      match n {
+        0 => {
+          for x in xs { snuff x }
+        }
+        _ => { snuff 2 }
+      }
+    }
+    _ => {
+      snuff 1
+    }
+  }
+}
+stick k: Int = g(0, [])
+exhale "still here", k

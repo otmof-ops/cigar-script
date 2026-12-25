@@ -4,6 +4,7 @@
 """report.py: every number of a systems-set run, and the paper rendered from them.
 
     report.py --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...]
+              [--issues FILE]
 
 Written to SPEC.md, part B. `check.py` computes the same numbers again without this file's code.
 """
@@ -78,6 +79,8 @@ class Numbers:
                 self.last[(part, r["program"], r["side"], r.get("budget"))] = r
             elif part == "phases":
                 self.last[(part, r["side"], r.get("n"))] = r
+            elif part == "calls":
+                self.last[(part, r["side"])] = r
             elif part in ("time", "count"):
                 self.samples.setdefault((part, r["program"], r["side"], r["size"]), []).append(r)
             elif part == "startup":
@@ -87,6 +90,7 @@ class Numbers:
             elif part == "conditions":
                 self.last[("conditions",)] = r
         self.sizes = (self.last.get(("conditions",)) or {}).get("sizes") or {}
+        self.earlier = None
         self.compute()
 
     def put(self, key, value, text):
@@ -181,6 +185,13 @@ class Numbers:
                 self.put("turn." + name, turn, "%.1f" % turn)
                 self.put("turn-cycles." + name, cycles, "%.1f" % cycles)
                 self.put("turn-count." + key[1], r["turns"], str(r["turns"]))
+                if isinstance(r.get("turns_small"), int):
+                    once = (r["instructions_small"] - floor_i - turn * r["turns_small"]) / 1e6
+                    self.put("once." + name, once, big(once))
+            elif key[0] == "calls" and r["status"] == "ok":
+                self.put("calls." + key[1], r["calls"], str(r["calls"]))
+                self.put("calls-opens." + key[1], r["opens"], str(r["opens"]))
+                self.put("calls-failed." + key[1], r["failed"], str(r["failed"]))
         for key, r in self.last.items():
             if key[0] == "phases" and r["status"] == "ok":
                 s, n = key[1], key[2]
@@ -214,16 +225,29 @@ class Numbers:
                 self.put("size.%s.%s" % (p, s), size, kb(size))
                 if s in CIG:
                     parts = []
-                    if clean.get("native_top") is True:
-                        parts.append("the top level")
-                    c, left = clean.get("native_compiled"), clean.get("native_left")
-                    if isinstance(c, int) and isinstance(left, int) and c + left > 0:
-                        parts.append("%d of %d functions" % (c, c + left))
-                    entries = clean.get("native_entries")
-                    if isinstance(entries, int) and not isinstance(entries, bool) and entries > 0:
-                        parts.append("%d whole" % entries)
+                    if clean.get("stage") != "b":
+                        if clean.get("native_top") is True:
+                            parts.append("the top level")
+                        c, left = clean.get("native_compiled"), clean.get("native_left")
+                        if isinstance(c, int) and isinstance(left, int) and c + left > 0:
+                            parts.append("%d of %d functions" % (c, c + left))
+                        for member, words in (("native_entries", "%d whole"), ("native_guessed", "%d on declared types")):
+                            n = clean.get(member)
+                            if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                                parts.append(words % n)
                     summary = ", ".join(parts) if parts else "none"
                     self.put("native.%s.%s" % (p, s), summary, summary)
+                    if isinstance(clean.get("native_note"), str):
+                        self.put("note.%s.%s" % (p, s), clean["native_note"], clean["native_note"])
+                    held = clean.get("runtime_bytes")
+                    if isinstance(held, int) and not isinstance(held, bool):
+                        rest = clean["bytes"] - held
+                        self.put("payload.%s.%s" % (p, s), rest, kb(rest))
+                        if p == "hello":
+                            self.put("runtime.size." + s, held, kb(held))
+                            for member in ("target", "needs"):
+                                v = clean.get(member)
+                                self.put("runtime.%s.%s" % (member, s), v or "nothing", v or "nothing")
             cleans = [self.keys.get("build.clean.%s.%s" % (p, s)) for p in BUILT]
             if all(cleans):
                 total = math.fsum(c["value"] for c in cleans)
@@ -351,9 +375,10 @@ class Numbers:
                 if "startup." + s in self.keys:
                     rows.append([LABEL[s], self.cell("startup." + s),
                                  self.text("startup-p10." + s) + DASH + self.text("startup-p90." + s),
-                                 self.cell("instructions.hello.%s.small" % s),
+                                 self.cell("instructions.hello.%s.small" % s), self.cell("calls." + s),
                                  self.cell("startup-peak." + s), self.cell("startup-runs." + s)])
-            return self.make(["side", "median, us", "p10" + DASH + "p90, us", "instructions, M", "peak, MB", "runs"], rows)
+            return self.make(["side", "median, us", "p10" + DASH + "p90, us", "instructions, M", "system calls",
+                              "peak, MB", "runs"], rows)
         if name == "size":
             return self.per_program(BUILT, small, lambda p, s: self.cell("size.%s.%s" % (p, s)))
         if name == "build":
@@ -389,6 +414,34 @@ class Numbers:
                     for p in ("nbody", "spectral-norm", "mandelbrot")]
             return self.make(["program", "turns", "C", "Rust", "types off, budget off", "types off, budget on",
                               "typed, budget off", "typed, budget on"], rows)
+        if name == "once":
+            rows = [["`%s`" % p] + [self.cell("once.%s.%s" % (p, s)) for s in ("c", "rust", "cig-untyped.off", "cigar.off")]
+                    for p in ("nbody", "spectral-norm", "mandelbrot")]
+            return self.make(["program", "C", "Rust", "CigarScript, types off", "CigarScript"], rows)
+        if name == "payload":
+            return self.per_program(BUILT, CIG, lambda p, s: self.cell("payload.%s.%s" % (p, s)))
+        if name == "stage-b":
+            rows = [["`%s`" % p, self.keys["note.%s.cigar" % p]["text"]] for p in BUILT if "note.%s.cigar" % p in self.keys]
+            return self.make(["program", "what cigcompile says"], rows, text_columns=2)
+        if name == "changed":
+            before = (self.earlier or {}).get("before")
+            if before is None:
+                raise SystemExit("report.py: the table `changed` needs --earlier before NUMBERS.json")
+
+            def then(key):
+                return before[key]["text"] if key in before else DASH
+            rows = []
+            for p in COMPUTE:
+                rows.append(["`%s`" % p, then("ratio.instructions.%s.cigar.c.small" % p),
+                             self.cell("ratio.instructions.%s.cigar.c.small" % p),
+                             then("ratio.instructions.%s.cigar.cig-untyped.small" % p),
+                             self.cell("ratio.instructions.%s.cigar.cig-untyped.small" % p)])
+            rows.append(["**geometric mean**", then("geomean.instructions.cigar.c.small"),
+                         self.cell("geomean.instructions.cigar.c.small"),
+                         then("geomean.instructions.cigar.cig-untyped.small"),
+                         self.cell("geomean.instructions.cigar.cig-untyped.small")])
+            return self.make(["program", "\u00f7 C, first run", "\u00f7 C, now", "\u00f7 types off, first run",
+                              "\u00f7 types off, now"], rows)
         if name == "hashmap-phases":
             rows = []
             for s in CIG:
@@ -424,11 +477,19 @@ class Numbers:
             return self.make(["", "value"], rows, text_columns=2)
         raise SystemExit("report.py: no table named %s" % name)
 
-    def render(self, template, earlier=None):
+    def render(self, template, earlier=None, issues=None):
+        self.earlier = earlier
+
         def fill(found):
             inside = found.group(1)
             if inside.startswith("table:"):
                 return self.table(inside[6:])
+            if inside.startswith("issue:"):
+                if issues is None:
+                    return found.group(0)
+                if inside[6:] not in issues:
+                    raise SystemExit("report.py: the issues file has no %s" % inside[6:])
+                return issues[inside[6:]]
             if inside.startswith("earlier:"):
                 parts = inside.split(":", 2)
                 if len(parts) != 3 or parts[1] not in (earlier or {}) or parts[2] not in earlier[parts[1]]:
@@ -445,6 +506,7 @@ def main():
     ap.add_argument("--rows", required=True)
     ap.add_argument("--numbers", required=True)
     ap.add_argument("--render", nargs=2, action="append", default=[], metavar=("TEMPLATE", "OUT"))
+    ap.add_argument("--issues", metavar="FILE", help="a JSON object of names and what stands for {{issue:NAME}}")
     ap.add_argument("--earlier", nargs=2, action="append", default=[], metavar=("NAME", "NUMBERS"),
                     help="another run's numbers.json, quoted in a template as {{earlier:NAME:KEY}}")
     a = ap.parse_args()
@@ -452,6 +514,10 @@ def main():
     for name, path in a.earlier:
         with open(path, encoding="utf-8") as f:
             earlier[name] = json.load(f)
+    issues = None
+    if a.issues:
+        with open(a.issues, encoding="utf-8") as f:
+            issues = json.load(f)
     with open(a.rows, encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
     numbers = Numbers(rows)
@@ -462,7 +528,7 @@ def main():
         with open(template, encoding="utf-8") as f:
             text = f.read()
         with open(out, "w", encoding="utf-8", newline="") as f:
-            f.write(numbers.render(text, earlier))
+            f.write(numbers.render(text, earlier, issues))
     print("report.py: %d keys, %d documents" % (len(numbers.keys), len(a.render)))
 
 

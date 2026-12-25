@@ -1,0 +1,18 @@
+strength medium
+# The arm's last statement is a `match`; its first arm can give nothing, and its last arm is not a guard of the arm around it.
+pull g(n: Int, xs: List<Int>) -> Int {
+  match n {
+    0 => {
+      match n {
+        0 => {
+          for x in xs { snuff x }
+        }
+        _ => { snuff 2 }
+      }
+    }
+    _ => {
+      snuff 1
+    }
+  }
+}
+exhale g(0, [])

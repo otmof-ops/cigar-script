@@ -57,14 +57,14 @@ A side is one way of building a program.
 | `cpp` | `g++ -std=c++20 -O3 -march=x86-64 -flto -ffp-contract=off` | dynamic glibc and libstdc++ |
 | `rust` | `rustc --edition 2021 -C opt-level=3 -C target-cpu=x86-64 -C lto=fat -C codegen-units=1 -C panic=abort` | its standard library static, glibc dynamic |
 | `zig` | `zig build-exe -OReleaseFast -mcpu=x86_64` | static, no libc; safety checks off |
-| `cigar` | `cigcompile build` (the default: stage c where it can, the default back end) | cig's runtime with the program after it |
+| `cigar` | `cigcompile build` (the default: native code where cigcompile judges it faster, by the default back end; with `--runtime CIG` when `run.py` is given one) | cig's runtime with the program after it |
 | `cig-untyped` | the same, from the program with its types taken off by `untype.py` | see below |
 | `c-native`, `cpp-native`, `rust-native`, `zig-native` | the same as the four above with `-march=native`, `-C target-cpu=native`, `-mcpu=native` | a column apart: the machine's own instructions |
 | `zig-safe` | `zig build-exe -OReleaseSafe -mcpu=x86_64` | not in a default run; safety checks on |
 
 **One machine for everyone.** cigcompile's code uses nothing beyond the x86-64 baseline (cig-compile's `docs/what-a-back-end-emits.md`, rule H5: no instruction-set flag is set, for either back end). So the main columns hold every compiler to plain x86-64 (`-march=x86-64`, SSE2). The `-native` sides are apart and are never in a ratio with a CigarScript side. The flags govern the code a compiler makes for the program. A library that chooses its instructions when the program runs still does: glibc's `memcpy` in a C program, the hashing in cig's runtime.
 
-**`cig-untyped`** is the same `.cigar` program with its written types taken off: the type of every `stick` and `roll`, the type and mode of every parameter, every result type, and `strength full` turned to `strength medium` (an untyped parameter is an error at full). `untype.py` makes it from the typed file at every build, so the two cannot drift apart. `record` and `enum` declarations keep their field types, and an annotation naming `Map<K, V>` or `Set<T>` stays: such a map exists only through its written type. What differs between `cigar` and `cig-untyped` is therefore the written types and nothing else, and the ratio of the two is what the written types cost on the build measured.
+**`cig-untyped`** is the same `.cigar` program with its written types taken off: the type of every `stick` and `roll`, the type and mode of every parameter, every result type, and `strength full` turned to `strength medium` (an untyped parameter is an error at full). `untype.py` makes it from the typed file at every build, so the two cannot drift apart. `record` and `enum` declarations keep their field types, and an annotation naming `Map<K, V>` or `Set<T>` stays: such a map exists only through its written type. What differs between `cigar` and `cig-untyped` is therefore the written types and nothing else, and the ratio of the two is what the written types do on the build measured: below 1 where they help the compiler, above 1 where they cost. The untyped program is not CigScript: its records still declare their fields, so a value nobody has typed is checked where it meets one.
 
 ### A3. What "fair" was taken to mean
 
@@ -77,9 +77,17 @@ A side is one way of building a program.
 
 ### A4. Sizes
 
-Each program has two sizes, in `run.py`'s `SIZES`. `full` is for the four systems languages. `small` is the size every side runs, chosen so that today's typed CigarScript program ends within about 20 seconds; the four systems languages run it too, so every ratio with a CigarScript side is on one size. A CigarScript side is not run at `full` today.
+Each program has two sizes, in `run.py`'s `SIZES`; `--sizes FILE` puts others in for a dry run.
 
-At `small` a systems-language program often runs for a few milliseconds, close to the cost of starting a process at all (the `floor` rows). A ratio of wall times at `small` is therefore pulled toward 1 and understates the gap; the ratio of instruction counts beside it has no such floor and is the one to read. The paper prints both.
+- **`small` is the size every side runs,** so every ratio with a CigarScript side is on one size. It is chosen so that the slower of the two CigarScript sides takes one to five seconds on a quiet machine, and the C program is still millions of instructions.
+- **`full` is for the four systems languages** and their `-native` twins: about a second of C. A CigarScript side is not run at `full`.
+- **Where one size does for both** (`spectral-norm`, `fannkuch-redux`, `mandelbrot`, `fasta`, `pidigits`, `sort`) the two are equal, and "at the full size" then means that size.
+- **Three sizes are not where the rule puts them,** and each says something about cig's runtime that the paper names:
+  - `hashmap` stays at 20,000 keys, under a second: a removal from cig's map costs time in the size of the map (the `phases` part), so the program's time grows with the square of its size.
+  - `k-nucleotide` stays at a sequence of 200,000 letters (`fasta 40000`): a slice of a text reads the whole text first, so counting every window of a long text grows faster than the text.
+  - `sort` is ten million numbers, the size the issue names, on every side; CigarScript takes under a second of it.
+
+At `small` a systems-language program can end within a few milliseconds, near what it costs to start any process (the `floor` rows). A ratio of wall times is then pulled toward 1; the ratio of instruction counts has no such floor. The paper prints both and takes its means from the instructions.
 
 ### A5. How a run is checked
 
@@ -96,9 +104,10 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | run time | `time` | wall time from just before `fork` until the child is reaped (monotonic clock); user and system time from `wait4`. In each round every pair runs once, in an order drawn from a seeded generator, so drift falls on every pair alike |
 | instructions, cycles | `count` | `sudo -n taskset -c 2 perf stat -e cpu_core/instructions/u,cpu_core/cycles/u`, user mode only; `launch -x` drops back to the user and becomes the program, so there is one process in the count. The floor (the launcher's own instructions) is subtracted (B4) |
 | peak memory | `time` | `ru_maxrss` from `wait4`. A child's peak carries its parent's memory at the fork; the parent here is `launch`, whose share is the `floor` reading |
-| start-up | `startup` | `hello`, 200 runs a side, wall time as above |
-| native code | `build` | what `cigcompile build --json` says of a CigarScript program: whether the top level has native code, how many functions have any (`compiled` of `compiled + left`), and how many have an *entry*. cigcompile makes native code of two kinds (its `docs/commands.md`): a **body** is the machine code of a function's loops, run on the frame the VM made, with the interpreter doing whatever in the loop has no machine code; an **entry** is a whole function whose every value is an int, a float, a bool or null. The reasons it prints (`it is called with a list`) are why a function has no entry |
-| size | `build` | the program file after `strip --strip-all`. A CigarScript program is cig's runtime with the program appended; `strip` would cut the program off, so its size is as built |
+| start-up | `startup`, `calls` | `hello`, 200 runs a side, wall time as above; and the system calls of one run of it, by `strace -f -c` (the total, the failed ones, the `open` and `openat` calls) |
+| what a program does once | `costs` | the instructions of the smaller of the two runs of a loop turn (B6), less its turns: the start of a program that does something, and whatever it does before and after its loop |
+| native code | `build` | what `cigcompile build --json` says of a CigarScript program: whether the top level has native code, how many functions have any (`compiled` of `compiled + left`), how many have an *entry*, and how many of the bodies were compiled with the types the file declares (`guessed`). For a program that comes out with no native code (stage `b`) the kit builds it once more with `--stage c`, untimed, and keeps the note cigcompile gives. cigcompile makes native code of two kinds (its `docs/commands.md`): a **body** is the machine code of a function's loops, run on the frame the VM made, with the interpreter doing whatever in the loop has no machine code; an **entry** is a whole function whose every value is an int, a float, a bool or null. The reasons it prints (`it is called with a list`) are why a function has no entry |
+| size | `build` | the program file after `strip --strip-all`. A CigarScript program is cig's runtime with the program appended; `strip` would cut the program off, so its size is as built. The row also holds the size of the runtime file cigcompile says it used, so what a program adds to it is a subtraction |
 | build time | `build` | wall time of the compiler, started the same way: `clean` (Zig's local cache removed first; its global cache, which holds its own runtime pieces, is warm), `again` (the same build into another file), `edit` (after one comment line is added to the source; Zig's local cache kept), the last for `hello`, `nbody` and `json` |
 | same bytes | `build` | the sha256 of the `clean` and the `again` program |
 | SIMD | `simd` | `objdump -d` of the unstripped program; packed arithmetic instructions (B5) in the program's own functions. Not read for a CigarScript side: its native code is in the appended program, not in the ELF file's text |
@@ -115,7 +124,7 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | part | key | members used |
 |---|---|---|
 | `conditions` | none | `cpu`, `cores`, `kernel`, `governor`, `no_turbo`, `load_average`, `temp_c`, `pinned_cpu`, `reader_cpu`, `versions`, `sha256`, `flags`, `sizes`, `parts` |
-| `build` | (`program`, `side`, `kind`) | `status`, `wall_ns`, `bytes`, `stripped_bytes`, `sha256`, `stage`, `backend`, `native_compiled`, `native_left`, `native_top`, `native_entries` |
+| `build` | (`program`, `side`, `kind`) | `status`, `wall_ns`, `bytes`, `stripped_bytes`, `sha256`, `stage`, `backend`, `native_compiled`, `native_left`, `native_top`, `native_entries`, `native_guessed`, `native_note`, `runtime_bytes`, `target`, `needs` |
 | `check` | (`program`, `side`, `size`) | `status` |
 | `time` | (`program`, `side`, `size`), many | `status`, `wall_ns`, `user_us`, `sys_us`, `peak_kb`, `load` |
 | `count` | (`program`, `side`, `size`), many | `status`, `instructions`, `cycles` |
@@ -123,10 +132,11 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | `startup` | `side`, many | `status`, `wall_ns`, `peak_kb` |
 | `tail` | `side` | `status`, `requests`, `count`, `median_ns`, `batched`, `top` |
 | `simd` | (`program`, `side`) | `packed`, `wide` |
-| `costs` | (`program`, `side`, `budget`) | `status`, `turns`, `instructions_small`, `instructions_large`, `cycles_small`, `cycles_large` |
+| `costs` | (`program`, `side`, `budget`) | `status`, `turns`, `turns_small`, `instructions_small`, `instructions_large`, `cycles_small`, `cycles_large` |
+| `calls` | `side` | `status`, `calls`, `failed`, `opens` |
 | `phases` | (`side`, `n`) | `status`, `instructions_1`, `instructions_2`, `instructions_3` |
 
-For `build`, `check`, `tail`, `simd`, `costs` and `phases` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
+For `build`, `check`, `tail`, `simd`, `costs`, `phases` and `calls` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
 
 ### B2. Programs, sides, sizes and valid pairs
 
@@ -184,7 +194,10 @@ In what follows `P` is a program, `S` a side, `Z` a size.
 | `build.clean.P.S` | the smaller `wall_ns / 1e6` of that row and the last `again` row of (P, S) when that one is `ok`: both are clean builds, and the quicker of two is nearer the compiler's own time on a machine that is doing other things | ms |
 | `build.edit.P.S` | the `wall_ns / 1e6` of the last `edit` row, when it is `ok` | ms |
 | `size.P.S` | `stripped_bytes` when it is a number, else `bytes` | kB |
-| `native.P.S` | for a `CIG` side: a list of parts joined by `", "`: `the top level` when `native_top` is true; then `C of T functions` when `native_compiled` and `native_left` are both ints and `T = C + left > 0`; then `E whole` when `native_entries` is an int above 0. An empty list is `none` | the same string |
+| `native.P.S` | for a `CIG` side: `none` when `stage` is `b`; else a list of parts joined by `", "`: `the top level` when `native_top` is true; then `C of T functions` when `native_compiled` and `native_left` are both ints and `T = C + left > 0`; then `E whole` when `native_entries` is an int above 0; then `G on declared types` when `native_guessed` is an int above 0. An empty list is `none` | the same string |
+| `note.P.S` | for a `CIG` side, when `native_note` is a string: that string | the same string |
+| `payload.P.S` | for a `CIG` side, when `runtime_bytes` is an int: `bytes - runtime_bytes` | kB |
+| `runtime.size.S`, `runtime.target.S`, `runtime.needs.S` | for a `CIG` side, from the row of `hello`: `runtime_bytes` (when it is an int), `target`, `needs` (a null is `nothing`) | kB; the strings |
 
 Per side S: `build-total.S`, the sum of `build.clean.P.S` over the compute set, `hello` and `tail`, when all sixteen exist (ms); `same.S`, how many of those programs have a `clean` and an `again` row, both `ok`, with the same `sha256`; `built.S`, how many have both rows `ok` (counts).
 
@@ -199,7 +212,9 @@ Per side S: `build-total.S`, the sum of `build.clean.P.S` over the compute set, 
 | `tail.max.S` | `top[0] / 1e3` | `"%.1f"` |
 | `tail.requests.S`, `tail.batched.S` | `requests`, `batched` | count |
 
-**A loop turn,** for each (P, S, budget) whose last `costs` row is `ok`: the key's last part is `S` when `budget` is null, else `S.budget` (`cigar.off`, `cigar.on`): `turn.P.S` = `(instructions_large - instructions_small) / turns` (turn), `turn-cycles.P.S` the same with cycles (turn), `turn-count.P` = `turns` of the last such row of P (count).
+**A loop turn,** for each (P, S, budget) whose last `costs` row is `ok`: the key's last part is `S` when `budget` is null, else `S.budget` (`cigar.off`, `cigar.on`): `turn.P.S` = `(instructions_large - instructions_small) / turns` (turn), `turn-cycles.P.S` the same with cycles (turn), `turn-count.P` = `turns` of the last such row of P (count), and, when the row has `turns_small`, `once.P.S` = `(instructions_small - floor_instructions - turn.P.S * turns_small) / 1e6` (M): what the program does once.
+
+**System calls,** for each side S whose last `calls` row is `ok`: `calls.S` (`calls`), `calls-failed.S` (`failed`), `calls-opens.S` (`opens`): counts.
 
 **`hashmap`, phase by phase,** for each (S, n) whose last `phases` row is `ok`. The row holds the instruction counts of `probes/hashmap-phases.cigar` stopped after its inserts (`instructions_1`), after its lookups (`_2`) and after its removals (`_3`), with n keys: `phase.insert.S.n` = `(instructions_1 - floor_instructions) / n` (it carries the program's start, spread over n inserts), `phase.lookup.S.n` = `(instructions_2 - instructions_1) / (2 * n)`, `phase.removal.S.n` = `(instructions_3 - instructions_2) / ((n + 1) // 2)`; each `"%.0f"`.
 
@@ -243,7 +258,11 @@ A table is Markdown: a header line, an alignment line (`---` for a text column, 
 | `instructions-full` | as `wall-full` | the compute set | `instructions.P.S.full` |
 | `memory-small` | as `wall-small` | the compute set, then `hello` | `peak.P.S.small` |
 | `memory-full` | `program`, then the labels of `SYSTEMS` | the compute set | `peak.P.S.full` |
-| `startup` | `side`, `median, us`, `p10–p90, us`, `instructions, M`, `peak, MB`, `runs` | `SYSTEMS`, `CIG`, `NATIVE` that have `startup.S` | `startup.S`, p10–p90 joined by `–`, `instructions.hello.S.small`, `startup-peak.S`, `startup-runs.S` |
+| `startup` | `side`, `median, us`, `p10–p90, us`, `instructions, M`, `system calls`, `peak, MB`, `runs` | `SYSTEMS`, `CIG`, `NATIVE` that have `startup.S` | `startup.S`, p10–p90 joined by `–`, `instructions.hello.S.small`, `calls.S`, `startup-peak.S`, `startup-runs.S` |
+| `once` | `program`, `C`, `Rust`, `CigarScript, types off`, `CigarScript` | `nbody`, `spectral-norm`, `mandelbrot` | `once.P.c`, `once.P.rust`, `once.P.cig-untyped.off`, `once.P.cigar.off` |
+| `payload` | `program`, then the labels of `CIG` | the compute set, `hello`, `tail` | `payload.P.S` |
+| `stage-b` | `program`, `what cigcompile says`. **All text.** | the compute set, `hello`, `tail` that have `note.P.cigar` | `note.P.cigar` |
+| `changed` | `program`, `÷ C, first run`, `÷ C, now`, `÷ types off, first run`, `÷ types off, now` | the compute set, then `**geometric mean**` | for K = `ratio.instructions.P.cigar.c.small` and then `ratio.instructions.P.cigar.cig-untyped.small`: the text of K in the earlier run named `before` (or `–`), then this run's; the last row the same with the two `geomean.instructions` keys. Without `--earlier before` the table is an error |
 | `size` | `program`, then the labels of `SYSTEMS` and `CIG` | the compute set, `hello`, `tail` | `size.P.S` |
 | `build` | `program`, then the labels of `SYSTEMS` and `CIG` | the compute set, `hello`, `tail`, then `**all sixteen**` | `build.clean.P.S`; last row `build-total.S` |
 | `build-edit` | `program`, then for S in `SYSTEMS` and `CIG`: S's label | `hello`, `nbody`, `json` | `C / E`: the texts of `build.clean.P.S` and `build.edit.P.S`, as in `ratio-small` |
@@ -260,13 +279,13 @@ A table is Markdown: a header line, an alignment line (`---` for a text column, 
 
 ### B8. Rendering a template
 
-Every match of `\{\{([^{}]+)\}\}` in the template is replaced (`re.sub`): `table:NAME` by the table; `earlier:NAME:KEY` by the `text` of KEY in the `numbers.json` of another run, given as `--earlier NAME NUMBERS.json` (NAME is what lies between the first colon and the second, KEY everything after; that run's numbers are not computed again here: its own check does that); anything else by the text of that key. An unknown table, name or key is an error. Nothing else changes.
+Every match of `\{\{([^{}]+)\}\}` in the template is replaced (`re.sub`): `table:NAME` by the table; `earlier:NAME:KEY` by the `text` of KEY in the `numbers.json` of another run, given as `--earlier NAME NUMBERS.json` (NAME is what lies between the first colon and the second, KEY everything after; that run's numbers are not computed again here: its own check does that); `issue:NAME` by what the file given as `--issues FILE` (one JSON object of strings) holds for NAME, and by itself, braces and all, when no such file is given, so that a page made before its issues exist says so on its face; anything else by the text of that key. An unknown table, name or key is an error, and so is a NAME the issues file does not hold. Nothing else changes.
 
 ### B9. The programs
 
 ```
-report.py --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...]
-check.py  --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...]
+report.py --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...] [--issues FILE]
+check.py  --rows rows.jsonl --numbers numbers.json [--render TEMPLATE OUT ...] [--earlier NAME NUMBERS.json ...] [--issues FILE]
 ```
 
 `check.py` computes the keys itself and compares them with `numbers.json` (the same keys, each text and value as B4 says, the file's bytes as B4 writes it), renders each TEMPLATE itself and compares it with OUT byte for byte, prints every difference, and exits 1 when there is any, 0 when there is none, saying how many keys and documents it checked.
