@@ -513,7 +513,12 @@ fn bounded_generic_uses_the_bound() {
     let text = &checked.source_as_cigscript_saw_it;
     let sig = |name: &str| {
         text.lines()
-            .find(|l| l.trim_start().starts_with(&format!("pull {name}")))
+            // The function's own line: its door, when it has one, is
+            // written before it on the same line.
+            .find(|l| {
+                l.trim_start().starts_with(&format!("pull {name}"))
+                    || l.contains(&format!("; pull {name} "))
+            })
             .unwrap_or_else(|| panic!("no `pull {name}` in:\n{text}"))
             .to_string()
     };

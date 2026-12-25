@@ -816,6 +816,38 @@ type system are written; each rule has programs in `tests/corpus` and
   `Float`, a `Bool`, a `Text`, a `List` or a `Map` does not have, and no
   `impl` gives it, is `E1313`: it would stop the program at that call. A list
   is indexed by an `Int`, and a range runs between two (`E1201` otherwise).
+- **A declared type is checked, when the program runs, where a value the
+  checker cannot prove meets it, and nowhere else** (otmof-ops/cig-compile#34).
+  Inside checked code nothing is checked: the type of a value is known by the
+  checker, or it was checked on its way in.
+  - **A check stands** where an `Any` is bound to a typed name
+    (`stick n: Int = parsed.count`), handed to a typed parameter (at the
+    call, on the caller's line), given back by a function with a declared
+    result, or assigned to a typed `roll`; and where a value is only a type
+    on a built-in's word (`s.to_int()`), or a `List<Any>` where a
+    `List<Int>` is wanted. A number, a text, a truth value, `null` and their
+    optionals are tested in place (`type_of(n) == "int"`); a list or a map
+    that comes from an `Any` is walked, and that is what the boundary costs.
+  - **No check stands** on a parameter of a function called by its name from
+    checked code, on a result or a binding whose value the checker proved,
+    or on an empty list or map written out.
+  - **The door.** A function is also reached by code that is not checked
+    against its signature: as a value (`stick f: Any = inc`, `xs.map(inc)`,
+    `[inc]`), or with type parameters. Such a use names the function's door,
+    `__cg_door_inc`, written on the function's own line, which checks each
+    parameter and calls it. A function nothing reaches that way has none.
+  - **When every check stays.** A typed list can come to hold what its type
+    does not say in two ways the checker cannot follow: a write through an
+    `Any` or into a list or map of `Any` (`a.push("x")` where `a` is the
+    typed list seen as an `Any`), and a value it cannot prove put into a
+    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A program
+    that does either, or uses a mild module, keeps every check where it was
+    before, each a little cheaper; so does a module, whose functions are
+    reached through the names it exports. A method of an `impl` keeps its
+    guards too.
+  - **What does not change:** what a program prints, its errors and their
+    codes. An `E1210` for a parameter names it as before (`inc: n should be
+    Int`), at the call that handed the value over.
 - **Every path returns.** A function whose result is not `T?`, `Null` or `Any`
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on

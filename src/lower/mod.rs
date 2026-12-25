@@ -128,6 +128,12 @@ pub struct Module {
     pub declared: Vec<String>,
     /// Its own errors (spans in its own file), and the first one's text.
     pub errors: Vec<Diagnostic>,
+    /// A mild module: its functions are not checked code.
+    pub mild: bool,
+    /// It writes where the checker cannot follow the type (through an `Any`,
+    /// or a value it cannot see into a typed list), so the program that uses
+    /// it keeps every run-time check.
+    pub keeps_checks: bool,
 }
 
 /// What an exported name is.
@@ -198,6 +204,9 @@ struct L<'a> {
     src: &'a str,
     work: String,
     toks: Vec<Token>,
+    /// A check of a plain type may be written out with `type_of`: the file
+    /// gives that name to nothing of its own.
+    quick: bool,
     opt: BTreeSet<usize>,
     e: Edits,
     prog: Program,
@@ -310,10 +319,12 @@ pub fn lower(src: &str, opts: &Options) -> Lowered {
             lines.push(i + 1);
         }
     }
+    let quick = type_of_is_cigs(&toks);
     let mut l = L {
         src,
         work,
         toks,
+        quick,
         opt,
         e: Edits::default(),
         prog: Program::default(),
@@ -1339,7 +1350,10 @@ impl<'a> L<'a> {
                             self.e.replace(sp.start, sp.end, format!("stick {v} ="));
                             self.e.close(
                                 self.sp(e - 1).end,
-                                format!("; {}; snuff {v}", guard(&v, &t, &format!("{f} returns"))),
+                                format!(
+                                    "; {}; snuff {v}",
+                                    guard_with(&v, &t, &format!("{f} returns"), self.quick)
+                                ),
                             );
                         }
                     }
@@ -1528,8 +1542,10 @@ impl<'a> L<'a> {
             if ty::checks(t) && j + 1 < e {
                 // Checked on its own line, so a value that does not fit
                 // coughs where the binding is written.
-                self.e
-                    .close(self.sp(e - 1).end, format!("; {}", guard(&name, t, &name)));
+                self.e.close(
+                    self.sp(e - 1).end,
+                    format!("; {}", guard_with(&name, t, &name, self.quick)),
+                );
             }
         }
         if self.is_word(j + 1, "parallel") {
@@ -1728,7 +1744,10 @@ impl<'a> L<'a> {
             if let Some(t) = &prm.ty {
                 if ty::checks(t) && prm.name != "self" {
                     let what = format!("{shown}: {}", prm.name);
-                    checks.push_str(&format!(" {};", guard(&prm.name, t, &what)));
+                    checks.push_str(&format!(
+                        " {};",
+                        guard_with(&prm.name, t, &what, self.quick)
+                    ));
                 }
             }
         }
@@ -3413,7 +3432,7 @@ impl<'a> L<'a> {
             Target::Value { then, ty, name, .. } => {
                 let text = match (&ty, &name) {
                     (Some(t), Some(nm)) if ty::checks(t) => {
-                        format!("; {then}{res}; {}", guard(nm, t, nm))
+                        format!("; {then}{res}; {}", guard_with(nm, t, nm, self.quick))
                     }
                     (Some(t), None) if ty::checks(t) => {
                         let f = self
@@ -3423,7 +3442,10 @@ impl<'a> L<'a> {
                             .flatten()
                             .map(|r| r.1)
                             .unwrap_or_default();
-                        format!("; {}; {then}{res}", guard(&res, t, &format!("{f} returns")))
+                        format!(
+                            "; {}; {then}{res}",
+                            guard_with(&res, t, &format!("{f} returns"), self.quick)
+                        )
                     }
                     _ => format!("; {then}{res}"),
                 };
@@ -4118,8 +4140,43 @@ fn shift(t: &mut Token, by: usize) {
 /// A check that `var` fits `t`, as a statement: it coughs (E1210, or E1510
 /// for a sized number out of range) where it is written.
 pub fn guard(var: &str, t: &Ty, what: &str) -> String {
+    guard_with(var, t, what, false)
+}
+
+/// [`guard`], with the test of a plain type written out when `quick`: a
+/// number, a text, a truth value, `null` and their optionals are told by
+/// `type_of`, with no descriptor built and no function called unless the
+/// value does not fit. What `_cg_why` says is the same either way.
+pub fn guard_with(var: &str, t: &Ty, what: &str, quick: bool) -> String {
     let d = ty::descriptor(t);
-    format!("if not _cg_fits({var}, {d}) {{ cough _cg_why({var}, {d}, \"{what}\") }}")
+    match quick.then(|| quick_test(var, t)).flatten() {
+        Some(test) => format!("if not ({test}) {{ cough _cg_why({var}, {d}, \"{what}\") }}"),
+        None => format!("if not _cg_fits({var}, {d}) {{ cough _cg_why({var}, {d}, \"{what}\") }}"),
+    }
+}
+
+/// `_cg_fits` for a plain type, as an expression over `type_of`.
+fn quick_test(var: &str, t: &Ty) -> Option<String> {
+    let is = |k: &str| format!("type_of({var}) == \"{k}\"");
+    Some(match t {
+        Ty::Int => is("int"),
+        Ty::Float => format!("{} or {}", is("float"), is("int")),
+        Ty::Text | Ty::Path => is("string"),
+        Ty::Bool => is("bool"),
+        Ty::Null => is("null"),
+        Ty::Opt(inner) => format!("{} or {}", is("null"), quick_test(var, inner)?),
+        _ => return None,
+    })
+}
+
+/// Is `type_of` cig's own in this file: called, and never the name of
+/// something the file declares?
+fn type_of_is_cigs(toks: &[Token]) -> bool {
+    toks.iter().enumerate().all(|(i, t)| {
+        !matches!(&t.kind, T::Ident(n) if n == "type_of")
+            || (matches!(toks.get(i + 1).map(|n| &n.kind), Some(T::LParen))
+                && !(i > 0 && matches!(toks[i - 1].kind, T::Pull)))
+    })
 }
 
 /// The full-strength part of a type, if it has one.

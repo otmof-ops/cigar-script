@@ -85,6 +85,29 @@ pub fn apply(text: &str, rs: &[Resolution]) -> Applied {
             e.replace(*start, *end, text.clone());
         }
     }
+    // A statement taken out goes with the `;` that set it apart: the one
+    // after it, or the one before when it ends its line.
+    let b = text.as_bytes();
+    let blank = |c: u8| c == b' ' || c == b'\t';
+    for r in rs {
+        if let Resolution::Drop { start, end } = r {
+            let mut after = *end;
+            while after < b.len() && blank(b[after]) {
+                after += 1;
+            }
+            let mut before = *start;
+            while before > 0 && blank(b[before - 1]) {
+                before -= 1;
+            }
+            if b.get(after) == Some(&b';') {
+                e.blank(text, *start, after + 1);
+            } else if before > 0 && b[before - 1] == b';' {
+                e.blank(text, before - 1, *end);
+            } else {
+                e.blank(text, *start, *end);
+            }
+        }
+    }
     e.apply(text)
 }
 

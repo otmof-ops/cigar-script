@@ -8,6 +8,31 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A declared type is checked where a value the checker cannot prove meets
+  it, and nowhere else (otmof-ops/cig-compile#34, "Declared types";
+  otmof-ops/cig-script#339, step C3).** Every typed function used to check
+  each parameter and its result on every call. Now:
+  - a result and a typed binding whose value the checker proved have no
+    check, and `snuff e` is `snuff e` again;
+  - a function called by its name from checked code has no guards. A
+    function used as a value, or with type parameters, is reached through
+    its door (`__cg_door_f`), which keeps them;
+  - the check of a number, a text, a truth value, `null` or an optional of
+    one is written out (`type_of(n) == "int"`), with no descriptor built and
+    no call unless it fails;
+  - a call checks an argument that is an `Any`, as before, and now also one
+    that is a `List<Any>` for a `List<Int>` or a built-in's result, since the
+    function no longer does.
+  A program that writes through an `Any`, puts a value the checker cannot
+  prove into a typed list, map or field, or uses a mild module keeps every
+  check; so do a module's functions and the methods of an `impl`. What a
+  program prints and the errors it gives are the same. Two faults found on
+  the way: a check written for an argument inside an interpolated string
+  landed on line 1 of the file, and `W1232` counted a guard's reading of a
+  parameter as a use. Tests: `tests/boundaries.rs`, whose audit runs every
+  program of the suites with each left-out check kept as one that coughs
+  `E1299` (a code for the tests only).
+
 - **A value has one owner at full, through parts, functions and `try`
   (#22, S5 to S7).** Accepted before, refused now:
   - a part kept under another name: `roll part = r.items` / `eat(r)` /

@@ -474,6 +474,10 @@ impl<'a> Lint<'a> {
             }
             Stmt::Exhale { values, .. } => values.iter().for_each(|e| self.expr(e)),
             Stmt::Cough { value, .. } => self.expr(value),
+            // The lowering's own type checks read a value to test it
+            // (`type_of(b) == "int"`), and that is not the programmer using
+            // it.
+            s if is_guard(s) => {}
             Stmt::If {
                 branches,
                 otherwise,
@@ -768,6 +772,24 @@ pub(super) fn walk_stmts(ss: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn Fn
     for s in ss {
         walk_stmt(s, fs, fe);
     }
+}
+
+/// A check the lowering wrote: `if <test> { cough _cg_why(...) }`.
+fn is_guard(s: &Stmt) -> bool {
+    let Stmt::If {
+        branches,
+        otherwise: None,
+        ..
+    } = s
+    else {
+        return false;
+    };
+    let [(_, blk)] = branches.as_slice() else {
+        return false;
+    };
+    matches!(blk.stmts.as_slice(), [Stmt::Cough { value, .. }]
+        if matches!(&value.kind, ExprKind::Call { callee, .. }
+            if matches!(&callee.kind, ExprKind::Ident(n) if n == "_cg_why")))
 }
 
 /// Every statement and expression under a block, outside nested functions'

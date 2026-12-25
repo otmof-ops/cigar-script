@@ -55,6 +55,20 @@ pub struct Output {
     /// statement starts in the lowered text, and the name the part is of.
     /// The ownership check, which sees no types, reads it (#22 S5).
     pub parts: HashMap<usize, String>,
+    /// The checks the checker proved cannot fail, as edits that leave them
+    /// out: a result, a binding, and a function's guards on its parameters,
+    /// with the door that keeps them for whoever is not checked. Applied
+    /// only when the whole program keeps to what the checker can follow.
+    pub elide: Vec<Resolution>,
+    /// The same program with every one of those checks kept, as a check
+    /// that says it was left out (`_cg_left_out` where `_cg_why` stood): what
+    /// the tests run to see that none of them could have failed.
+    pub audit: Vec<Resolution>,
+    /// This file writes where the checker cannot follow the type (through
+    /// an `Any`, or a value it cannot see into a typed list, map or field):
+    /// what a typed name holds may then differ from its type, and every
+    /// check stays.
+    pub keeps_checks: bool,
 }
 
 /// What a layer expression chose: where it is in the file as written, which
@@ -120,6 +134,8 @@ pub enum Resolution {
     },
     /// Insert `text` at `at`.
     Insert { at: usize, text: String },
+    /// Take the statement `[start, end)` out, with the `;` that set it apart.
+    Drop { start: usize, end: usize },
 }
 
 /// Check a lowered program, and work out its rewrites.
@@ -160,15 +176,23 @@ pub fn check_all_strength(
     // widens a name, the file is checked again with what was found. The third
     // such pass calls what is still widening `Any`, which nothing widens.
     let mut seeds: HashMap<usize, Ty> = HashMap::new();
+    // The same for a name given a value the checker cannot prove: it is not
+    // proven from its declaration on.
+    let mut doubted: HashSet<usize> = HashSet::new();
     let mut pass = 0;
     loop {
-        let (out, widened) = check_pass(ast, &prog, original, source, strength, &seeds);
-        if widened.is_empty() || pass == 3 {
+        let (mut out, widened, doubts) =
+            check_pass(ast, &prog, original, source, strength, &seeds, &doubted);
+        let settled = widened.is_empty() && doubts.is_subset(&doubted);
+        if settled || pass == 3 {
+            // Passes ran out with names still turning up: nothing is proven.
+            out.keeps_checks |= !settled;
             return out;
         }
         for (decl, t) in widened {
             seeds.insert(decl, if pass == 2 { Ty::Any } else { t });
         }
+        doubted.extend(doubts);
         pass += 1;
     }
 }
@@ -181,11 +205,14 @@ fn check_pass(
     source: &str,
     strength: Option<Strength>,
     seeds: &HashMap<usize, Ty>,
-) -> (Output, HashMap<usize, Ty>) {
+    doubted: &HashSet<usize>,
+) -> (Output, HashMap<usize, Ty>, HashSet<usize>) {
     let mut ck = Ck::new(prog, original);
     ck.source = source;
     ck.strength = strength;
     ck.seeds = seeds.clone();
+    ck.doubted = doubted.clone();
+    ck.quick = type_of_is_cigs(ast);
     ck.effects = crate::effects::summarize(ast);
     ck.validate_decls();
     ck.validate_bounds();
@@ -219,6 +246,7 @@ fn check_pass(
     ck.closure_assigned.extend(by_packs);
     ck.top_assigned = assigned(&ast.body);
     ck.stmts(&ast.body);
+    ck.doors(ast);
     (
         Output {
             errors: ck.diags,
@@ -227,8 +255,12 @@ fn check_pass(
             layers: ck.layers,
             any_rolls: ck.any_rolls,
             parts: ck.parts,
+            elide: ck.elide,
+            audit: ck.audit,
+            keeps_checks: ck.unsafe_writes,
         },
         ck.widened,
+        ck.doubts,
     )
 }
 
@@ -470,6 +502,130 @@ fn shape(t: &Ty) -> Shape {
     }
 }
 
+/// A function whose guards on its parameters can move to a door.
+struct OpenFn {
+    /// Where its `pull` starts: the door is written there, on its line.
+    at: usize,
+    /// Its guards, as statements to take out, as the audit keeps them, and
+    /// as the door's text.
+    drops: Vec<Resolution>,
+    audits: Vec<Resolution>,
+    guards: Vec<String>,
+    params: Vec<String>,
+    /// A module hands it to whoever uses the module.
+    public: bool,
+}
+
+/// A check the lowering wrote as a statement: `if not <test of var>
+/// { cough _cg_why(var, <type>, "<what>") }`.
+struct Guard {
+    var: String,
+    want: Ty,
+    what: String,
+    span: Span,
+    /// Where `_cg_why` is named in it.
+    why: Span,
+}
+
+impl Guard {
+    /// The guard kept for the audit: what it coughs says it was left out.
+    fn kept(&self) -> Resolution {
+        Resolution::Rename {
+            start: self.why.start,
+            end: self.why.end,
+            text: "_cg_left_out".into(),
+        }
+    }
+}
+
+fn guard_of(s: &Stmt) -> Option<Guard> {
+    let Stmt::If {
+        branches,
+        otherwise: None,
+        span,
+    } = s
+    else {
+        return None;
+    };
+    let [(_, blk)] = branches.as_slice() else {
+        return None;
+    };
+    let [Stmt::Cough { value, .. }] = blk.stmts.as_slice() else {
+        return None;
+    };
+    let ExprKind::Call { callee, args } = &value.kind else {
+        return None;
+    };
+    if !matches!(&callee.kind, ExprKind::Ident(f) if f == "_cg_why") || args.len() != 3 {
+        return None;
+    }
+    let ExprKind::Ident(var) = &args[0].kind else {
+        return None;
+    };
+    Some(Guard {
+        var: var.clone(),
+        want: decode(&args[1])?,
+        what: lit_str(&args[2])?,
+        span: *span,
+        why: callee.span,
+    })
+}
+
+/// Does a value of static type `found` need no check to be a `want`? `Any`
+/// proves nothing, at any depth: a `List<Any>` is not known to be a
+/// `List<Int>`. An `Int` is not known to be in a sized number's range.
+fn proves(found: &Ty, want: &Ty) -> bool {
+    use Ty::*;
+    match (found, want) {
+        (_, Any) | (Never, _) => true,
+        (Any, _) => false,
+        (Null, Opt(_)) | (Null, Null) => true,
+        (Opt(a), Opt(b)) => proves(a, b),
+        (a, Opt(b)) => proves(a, b),
+        (Opt(_), _) => false,
+        (Int, Int) | (Bool, Bool) => true,
+        (Sized(a), Sized(b)) => a == b,
+        (Sized(_), Int) => true,
+        (Int | Sized(_) | Float, Float) => true,
+        (Text | Path, Text | Path) => true,
+        (List(a), List(b)) | (Map(a), Map(b)) => proves(a, b),
+        (List(a) | ListView(a), ListView(b)) => proves(a, b),
+        // The run-time test of these is of the kind and the name alone.
+        (Fn(..), Fn(..)) => true,
+        (Record(a, _), Record(b, _)) | (Enum(a, _), Enum(b, _)) => a == b,
+        _ => !crate::lower::ty::checks(want),
+    }
+}
+
+/// Does the file give the name `type_of` to nothing of its own?
+fn type_of_is_cigs(ast: &Program) -> bool {
+    let mut cigs = true;
+    lint::walk_stmts(
+        &ast.body,
+        &mut |s| match s {
+            Stmt::Declare { name, .. } if name == "type_of" => cigs = false,
+            Stmt::For { var, .. } if var == "type_of" => cigs = false,
+            Stmt::Pull(f) if f.name == "type_of" || f.params.iter().any(|p| p == "type_of") => {
+                cigs = false
+            }
+            Stmt::Try {
+                catch_var: Some(v), ..
+            } if v == "type_of" => cigs = false,
+            _ => {}
+        },
+        &mut |_| {},
+    );
+    let mut packs = true;
+    lint::walk_stmts(&ast.body, &mut |_| {}, &mut |e| {
+        if let ExprKind::Lambda { params, .. } = &e.kind {
+            if params.iter().any(|p| p == "type_of") {
+                packs = false;
+            }
+        }
+    });
+    cigs && packs
+}
+
 /// The wider of two types a name was found to hold. `join` reads an `Any`
 /// as fitting anything, so of a `List<Any>` and a `List<Int>` it can give
 /// either: the one with the `Any` is the wider.
@@ -687,6 +843,9 @@ struct Var {
     /// The `stick` this name is another name for a part of (`roll row =
     /// g[0]`, `for row in g`): a write through it would change the `stick`.
     stick_of: Option<String>,
+    /// What it holds is what its type says: it was checked on its way in, or
+    /// every value it was given came from checked code the checker followed.
+    proven: bool,
 }
 
 struct FnCtx {
@@ -763,6 +922,35 @@ struct Ck<'a> {
     any_rolls: Vec<(usize, Diagnostic)>,
     /// The statements whose name holds a part of a named value.
     parts: HashMap<usize, String>,
+    /// The static type of the value the binding being read was given, before
+    /// its declared type.
+    last_found: Option<Ty>,
+    /// By name: the type of the value a binding was just given, and whether
+    /// the value is proven. Read by the guard written right after it.
+    entered: HashMap<String, (Ty, bool)>,
+    /// Checks left out, and the doors: see [`Output::elide`].
+    elide: Vec<Resolution>,
+    /// See [`Output::audit`].
+    audit: Vec<Resolution>,
+    /// See [`Output::keeps_checks`].
+    unsafe_writes: bool,
+    /// Every place a function with guards is named: its name, the place, and
+    /// whether whoever is there is not checked against its signature.
+    fn_uses: Vec<(String, usize, usize, bool)>,
+    /// The functions whose parameter guards can move to a door.
+    open_fns: HashMap<String, OpenFn>,
+    /// Functions that keep their guards: one is named where no edit can be
+    /// made, or two share the name.
+    blocked: HashSet<String>,
+    /// Where the parameter guards of the open functions start.
+    param_guards: HashSet<usize>,
+    /// The file gives the name `type_of` to nothing: a plain type's check
+    /// can be written out.
+    quick: bool,
+    /// The `roll`s with no written type that an earlier pass saw given a
+    /// value it could not prove, by declaration; and what this pass saw.
+    doubted: HashSet<usize>,
+    doubts: HashSet<usize>,
     seen: HashSet<(&'static str, usize, usize)>,
 }
 
@@ -817,6 +1005,18 @@ impl<'a> Ck<'a> {
             effects: HashMap::new(),
             any_rolls: Vec::new(),
             parts: HashMap::new(),
+            last_found: None,
+            entered: HashMap::new(),
+            elide: Vec::new(),
+            audit: Vec::new(),
+            unsafe_writes: false,
+            fn_uses: Vec::new(),
+            open_fns: HashMap::new(),
+            blocked: HashSet::new(),
+            param_guards: HashSet::new(),
+            quick: true,
+            doubted: HashSet::new(),
+            doubts: HashSet::new(),
             fn_assigned: Vec::new(),
             arm: None,
             seen: HashSet::new(),
@@ -872,17 +1072,357 @@ impl<'a> Ck<'a> {
     /// Check, when the program runs, that `e` fits `t`; a value that does not
     /// coughs on this statement's line.
     fn check_here(&mut self, e: &Expr, t: &Ty, what: &str) {
-        let d = crate::lower::ty::descriptor(t);
-        let f = self.local(|n| {
-            format!("pull {n}(v) {{ if not _cg_fits(v, {d}) {{ cough _cg_why(v, {d}, \"{what}\") }}; snuff v }}")
-        });
-        if let Some(f) = f {
-            self.resolutions.push(Resolution::Wrap {
+        self.check_at(e, t, what, false);
+    }
+
+    /// `check_here`. With `later`, the check is one that only stands in for
+    /// a guard the function has when its guards stay: it goes with the edits
+    /// that take those out. False when no check could be written.
+    fn check_at(&mut self, e: &Expr, t: &Ty, what: &str, later: bool) -> bool {
+        let Some(end) = self.stmt_end else {
+            return false;
+        };
+        self.locals += 1;
+        let f = format!("__cg_l{}", self.locals);
+        let guard = crate::lower::guard_with("v", t, what, self.quick);
+        let rs = [
+            Resolution::Insert {
+                at: end,
+                text: format!("; pull {f}(v) {{ {guard}; snuff v }}"),
+            },
+            Resolution::Wrap {
                 start: e.span.start,
                 end: e.span.end,
                 pre: format!("{f}("),
                 post: ")".into(),
+            },
+        ];
+        if later {
+            self.audit.extend(rs.iter().cloned());
+            self.elide.extend(rs);
+        } else {
+            self.resolutions.extend(rs);
+        }
+        true
+    }
+
+    /// The guard `g` cannot fail: `out` takes it out, and the audit keeps it
+    /// as a check that says so if it ever does.
+    fn left_out(&mut self, g: &Guard, out: Vec<Resolution>) {
+        self.elide.extend(out);
+        self.audit.push(g.kept());
+    }
+
+    /// Is the value of `e` what its static type says, by the checker's own
+    /// rules over checked code? A name is as proven as what it was given; a
+    /// call of a function with a declared result is (the result is checked
+    /// where it is given back); a record written out is (its constructor
+    /// checks the fields); a read of a proven list, map or record is (a
+    /// missing key and an index past the end are errors in cig, never
+    /// `null`). What a built-in gives back is not, beyond the few whose
+    /// result cig fixes: the checker's table of them is a claim, and the
+    /// guard that would have tested it is the one being left out.
+    fn trusted(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Null
+            | ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Lambda { .. } => true,
+            ExprKind::List(items) => items.iter().all(|i| self.trusted(i)),
+            ExprKind::Map(entries) => entries.iter().all(|(_, v)| self.trusted(v)),
+            ExprKind::Ident(n) => self.find_var(n).is_none_or(|v| v.proven),
+            ExprKind::Unary { expr, .. } => self.trusted(expr),
+            ExprKind::Binary { op, lhs, rhs } => {
+                matches!(op, BinOp::Range) || (self.trusted(lhs) && self.trusted(rhs))
+            }
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.path_ty(e).is_some() && self.trusted(object)
+            }
+            ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Ident(f) if self.find_var(f).is_none() => {
+                    if f == "_cg_check" {
+                        args.first().is_some_and(|a| self.trusted(a))
+                    } else if f.starts_with("_cg_new_") || f == "_cg_show" {
+                        true
+                    } else if let Some(s) = self.fns.get(f) {
+                        s.ret.is_some()
+                    } else {
+                        matches!(f.as_str(), "len" | "str")
+                    }
+                }
+                _ => false,
+            },
+            ExprKind::Method { receiver, name, .. } => match name.as_str() {
+                "len" | "is_empty" | "contains" | "has" | "starts_with" | "ends_with" | "upper"
+                | "lower" | "trim" | "trim_start" | "trim_end" | "keys" => true,
+                "copy" => self.trusted(receiver),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The type of a name, of a field of a record, or of an element of a
+    /// list or a map reached from one, read without checking anything.
+    fn path_ty(&self, e: &Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Ident(n) => self.find_var(n).map(|v| strip_opt(&v.ty)),
+            ExprKind::Index { object, .. } => match self.path_ty(object)? {
+                Ty::List(t) | Ty::ListView(t) | Ty::Map(t) => Some(strip_opt(&t)),
+                Ty::Text | Ty::Path => Some(Ty::Text),
+                _ => None,
+            },
+            ExprKind::Member { object, name, .. } => match self.path_ty(object)? {
+                Ty::Map(t) => Some(strip_opt(&t)),
+                Ty::Record(r, _) => {
+                    let rd = self.prog.records.get(&r)?;
+                    if !rd.generics.is_empty() {
+                        return None;
+                    }
+                    let (_, t) = rd.fields.iter().find(|(f, _)| f == name)?;
+                    Some(strip_opt(t))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The innermost name `n` holds a value the checker cannot prove.
+    fn doubt(&mut self, n: &str) {
+        self.set_all(n, |v| v.proven = false);
+    }
+
+    /// A value is written into a list, a map or a record of type `holder`,
+    /// where what it holds is `want` (`None`: the checker does not know).
+    /// Through an `Any`, or with a value that is not proven to be a `want`,
+    /// what the holder's type says can stop being true: the program then
+    /// keeps every check.
+    fn written_into(&mut self, holder: &Ty, want: Option<&Ty>, value: &Expr, vt: &Ty, set: bool) {
+        let fine = !has_any(holder)
+            && want.is_some_and(|w| {
+                self.trusted(value)
+                    && if set {
+                        proves(vt, w)
+                    } else {
+                        // `xs[i] += v`: the sum of two proven numbers or texts.
+                        !matches!(strip_opt(w), Ty::Sized(_))
+                    }
             });
+        if !fine {
+            self.unsafe_writes = true;
+        }
+    }
+
+    /// A function with guards is named here.
+    fn fn_use(&mut self, name: &str, at: &Expr, unchecked: bool) {
+        if unchecked && self.interpolating > 0 {
+            // Inside a string no edit can be made: the function keeps its
+            // guards.
+            self.blocked.insert(name.to_string());
+        }
+        self.fn_uses
+            .push((name.to_string(), at.span.start, at.span.end, unchecked));
+    }
+
+    /// The guards at the head of `f`, one a typed parameter: they can move
+    /// to a door (`__cg_door_f`), leaving `f` itself with none.
+    fn open_fn(&mut self, f: &FnDecl, sig: Option<&types::FnSig>) {
+        if f.name.starts_with("_cg_") {
+            // A method of an `impl` is reached through a table too.
+            return;
+        }
+        let Some(sig) = sig else {
+            return;
+        };
+        let (mut drops, mut audits, mut guards) = (Vec::new(), Vec::new(), Vec::new());
+        for s in f.body.stmts.iter() {
+            let Some(g) = guard_of(s) else { break };
+            if !f.params.contains(&g.var) {
+                break;
+            }
+            drops.push(Resolution::Drop {
+                start: g.span.start,
+                end: g.span.end,
+            });
+            audits.push(g.kept());
+            guards.push(crate::lower::guard_with(
+                &g.var, &g.want, &g.what, self.quick,
+            ));
+            self.param_guards.insert(g.span.start);
+        }
+        if drops.is_empty() {
+            return;
+        }
+        if self.open_fns.contains_key(&f.name) {
+            self.blocked.insert(f.name.clone());
+        }
+        self.open_fns.insert(
+            f.name.clone(),
+            OpenFn {
+                at: f.span.start,
+                drops,
+                audits,
+                guards,
+                params: f.params.iter().cloned().collect(),
+                public: sig.public,
+            },
+        );
+    }
+
+    /// The guard at `ss[i]`, written right after the binding it checks: left
+    /// out when the value bound is proven to be of the type. A result's
+    /// (`stick __cg_v = e; <guard>; snuff __cg_v`) becomes `snuff e`.
+    fn guard_decision(&mut self, ss: &[Stmt], i: usize, g: &Guard) {
+        if self.param_guards.contains(&g.span.start) || i == 0 {
+            return;
+        }
+        let Stmt::Declare {
+            name, value, span, ..
+        } = &ss[i - 1]
+        else {
+            return;
+        };
+        if *name != g.var {
+            return;
+        }
+        let Some((found, trusted)) = self.entered.get(name).cloned() else {
+            return;
+        };
+        // A list or a map written out empty holds nothing that could be wrong.
+        let empty = match &value.kind {
+            ExprKind::List(items) => items.is_empty(),
+            ExprKind::Map(entries) => entries.is_empty(),
+            _ => false,
+        } && matches!(strip_opt(&g.want), Ty::List(_) | Ty::Map(_));
+        if !empty && (!trusted || !proves(&found, &g.want)) {
+            return;
+        }
+        let snuff = match ss.get(i + 1) {
+            Some(Stmt::Snuff {
+                value: Some(v),
+                span,
+            }) if name.starts_with("__cg_v")
+                && matches!(&v.kind, ExprKind::Ident(n) if n == name) =>
+            {
+                Some(*span)
+            }
+            _ => None,
+        };
+        match snuff {
+            Some(last) if value.span.start >= span.start + 5 => {
+                let width = value.span.start - span.start;
+                let out = vec![
+                    Resolution::Rename {
+                        start: span.start,
+                        end: value.span.start,
+                        text: format!("{:<width$}", "snuff"),
+                    },
+                    Resolution::Drop {
+                        start: g.span.start,
+                        end: last.end,
+                    },
+                ];
+                self.left_out(g, out);
+            }
+            _ => {
+                let out = vec![Resolution::Drop {
+                    start: g.span.start,
+                    end: g.span.end,
+                }];
+                self.left_out(g, out);
+            }
+        }
+    }
+
+    /// What each open function needs once its guards are out: every place
+    /// that names it without being checked against its signature names its
+    /// door, and the door is written beside it.
+    fn doors(&mut self, ast: &Program) {
+        // The helpers the lowering writes name functions too, and the
+        // checker does not read them.
+        let mut generated: Vec<(String, usize, usize)> = Vec::new();
+        for s in &ast.body {
+            let Stmt::Pull(f) = s else { continue };
+            if !f.name.starts_with("_cg_")
+                || f.name.starts_with("_cg_impl_")
+                || f.name.starts_with("_cg_mod_")
+            {
+                continue;
+            }
+            // A helper's own names are its own, whatever a file calls its
+            // functions (`_cg_why` has a local `at`).
+            let mut own: HashSet<String> = f.params.iter().cloned().collect();
+            lint::walk_stmts(
+                &f.body.stmts,
+                &mut |s| match s {
+                    Stmt::Declare { name, .. } => {
+                        own.insert(name.clone());
+                    }
+                    Stmt::For { var, .. } => {
+                        own.insert(var.clone());
+                    }
+                    Stmt::Try {
+                        catch_var: Some(v), ..
+                    } => {
+                        own.insert(v.clone());
+                    }
+                    _ => {}
+                },
+                &mut |_| {},
+            );
+            lint::walk_stmts(&f.body.stmts, &mut |_| {}, &mut |e| {
+                if let ExprKind::Lambda { params, .. } = &e.kind {
+                    own.extend(params.iter().cloned());
+                }
+            });
+            lint::walk_stmts(&f.body.stmts, &mut |_| {}, &mut |e| {
+                if let ExprKind::Ident(n) = &e.kind {
+                    if !own.contains(n) {
+                        generated.push((n.clone(), e.span.start, e.span.end));
+                    }
+                }
+            });
+        }
+        let mut uses = std::mem::take(&mut self.fn_uses);
+        uses.extend(generated.into_iter().map(|(n, s, e)| (n, s, e, true)));
+        let mut needs: HashSet<String> = HashSet::new();
+        for (name, start, end, unchecked) in uses {
+            if !unchecked || !self.open_fns.contains_key(&name) || self.blocked.contains(&name) {
+                continue;
+            }
+            let door = Resolution::Rename {
+                start,
+                end,
+                text: format!("__cg_door_{name}"),
+            };
+            self.audit.push(door.clone());
+            self.elide.push(door);
+            needs.insert(name);
+        }
+        let mut open: Vec<(String, OpenFn)> =
+            std::mem::take(&mut self.open_fns).into_iter().collect();
+        open.sort_by_key(|(_, f)| f.at);
+        for (name, f) in open {
+            if self.blocked.contains(&name) {
+                continue;
+            }
+            self.elide.extend(f.drops);
+            self.audit.extend(f.audits);
+            if needs.contains(&name) || f.public {
+                let params = f.params.join(", ");
+                let guards: String = f.guards.iter().map(|g| format!("{g}; ")).collect();
+                let door = Resolution::Insert {
+                    at: f.at,
+                    text: format!(
+                        "pull __cg_door_{name}({params}) {{ {guards}snuff {name}({params}) }}; "
+                    ),
+                };
+                self.audit.push(door.clone());
+                self.elide.push(door);
+            }
         }
     }
 
@@ -1309,6 +1849,7 @@ impl<'a> Ck<'a> {
                     decl: 0,
                     narrowed: false,
                     stick_of: None,
+                    proven: true,
                 },
             );
         }
@@ -1830,7 +2371,11 @@ impl<'a> Ck<'a> {
                 self.match_arms(&ss[i..i + arms]);
                 i += arms;
             } else {
+                let guard = guard_of(&ss[i]);
                 self.stmt(&ss[i]);
+                if let Some(g) = guard {
+                    self.guard_decision(ss, i, &g);
+                }
                 i += 1;
             }
         }
@@ -1911,6 +2456,7 @@ impl<'a> Ck<'a> {
                         Some(dt) => {
                             self.hint_pack(inner, &dt);
                             let it = self.infer(inner);
+                            self.last_found = Some(it.clone());
                             let hint = format!(
                                 "expected `{dt}` here, because `{name}` is declared as `{dt}`"
                             );
@@ -1924,6 +2470,7 @@ impl<'a> Ck<'a> {
                     self.guarded = Some((value.span.start, value.span.end));
                     self.hint_pack(value, &b);
                     let it = self.infer(value);
+                    self.last_found = Some(it.clone());
                     self.guarded = None;
                     let hint =
                         format!("expected `{b}` here, because `{name}` is declared as `{b}`");
@@ -1933,6 +2480,7 @@ impl<'a> Ck<'a> {
                     // `snuff e` in a function with a result type: checked here,
                     // where the value is.
                     let t = self.infer(value);
+                    self.last_found = Some(t.clone());
                     let ret = self
                         .ctx
                         .last()
@@ -2007,6 +2555,20 @@ impl<'a> Ck<'a> {
                 }
                 let held = self.lookup(name);
                 self.note_part(span.start, given, &held);
+                // A name with a written type is checked as it is bound, or
+                // proven; another is as proven as what it was given.
+                let trusted = self.trusted(given);
+                match self.last_found.take() {
+                    Some(found) => {
+                        self.entered.insert(name.clone(), (found, trusted));
+                    }
+                    None => {
+                        self.entered.remove(name);
+                    }
+                }
+                if !annotated && (!trusted || self.doubted.contains(&span.start)) {
+                    self.doubt(name);
+                }
                 if let (false, Some(v)) = (*mutable, folded) {
                     self.set_const(name, v);
                 }
@@ -2206,6 +2768,9 @@ impl<'a> Ck<'a> {
                 };
                 self.scopes.push(HashMap::new());
                 self.define(var, el.clone(), true, false);
+                if !self.trusted(iter) {
+                    self.doubt(var);
+                }
                 if self.d2_applies() {
                     // Each item is a part of what is looped over.
                     self.point_at_stick(var, iter, &el);
@@ -2313,6 +2878,7 @@ impl<'a> Ck<'a> {
         let late = self.late_writes();
         self.reset_narrowing(&late);
         self.fn_assigned.push(assigned_deep(&f.body.stmts));
+        self.open_fn(f, sig.as_ref());
         self.scopes.push(HashMap::new());
         self.enter_bounds(sig.as_ref());
         for (i, pn) in f.params.iter().enumerate() {
@@ -2493,11 +3059,24 @@ impl<'a> Ck<'a> {
                     // is checked as the statement ends.
                     let unseen = op == AssignOp::Set && matches!(vt, Ty::Any);
                     if matches!(d, Ty::Sized(_)) || (unseen && crate::lower::ty::checks(&d)) {
-                        let text = format!("; {}", crate::lower::guard(n, &d, n));
+                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
                         self.resolutions.push(Resolution::Insert {
                             at: value.span.end,
                             text,
                         });
+                    } else if crate::lower::ty::checks(&d)
+                        && !(self.trusted(value) && (op != AssignOp::Set || proves(&vt, &d)))
+                    {
+                        // Not an `Any`, and not proven either: the name
+                        // stays proven by a check that goes in with the
+                        // edits that take the other checks out.
+                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
+                        let check = Resolution::Insert {
+                            at: value.span.end,
+                            text,
+                        };
+                        self.audit.push(check.clone());
+                        self.elide.push(check);
                     }
                     // a value that is certainly not null narrows a `T?`
                     // (`x += 1` on an x that was not null leaves it so.)
@@ -2514,6 +3093,16 @@ impl<'a> Ck<'a> {
                         }
                     });
                 } else {
+                    if var.proven && !self.trusted(value) {
+                        // Not proven from here on, and from its declaration
+                        // for what reads it earlier in the text.
+                        self.doubt(n);
+                        if var.decl != 0 {
+                            self.doubts.insert(var.decl);
+                        } else {
+                            self.unsafe_writes = true;
+                        }
+                    }
                     let w = join(&var.declared, &new);
                     if w != var.declared && var.decl != 0 {
                         let all = match self.widened.get(&var.decl) {
@@ -2557,6 +3146,14 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.stick_write(object, "an element would be assigned", span, true);
+                {
+                    let holder = strip_opt(&ot);
+                    let want = match &holder {
+                        Ty::List(el) | Ty::Map(el) => Some((**el).clone()),
+                        _ => None,
+                    };
+                    self.written_into(&holder, want.as_ref(), value, &vt, op == AssignOp::Set);
+                }
                 if op == AssignOp::Set {
                     if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
                         self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
@@ -2599,6 +3196,21 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.stick_write(object, "a field would be assigned", span, true);
+                {
+                    let holder = strip_opt(&ot);
+                    let want = match &holder {
+                        Ty::Map(el) => Some((**el).clone()),
+                        Ty::Record(r, _) => self
+                            .prog
+                            .records
+                            .get(r)
+                            .filter(|rd| rd.generics.is_empty())
+                            .and_then(|rd| rd.fields.iter().find(|(f, _)| f == name))
+                            .map(|(_, t)| t.clone()),
+                        _ => None,
+                    };
+                    self.written_into(&holder, want.as_ref(), value, &vt, op == AssignOp::Set);
+                }
                 if let (Ty::Map(el), AssignOp::Set) = (strip_opt(&ot), op) {
                     // `m.k = v` sets a key of a map.
                     self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
@@ -2682,7 +3294,14 @@ impl<'a> Ck<'a> {
                 self.interpolating -= 1;
                 Ty::Text
             }
-            ExprKind::Ident(n) => self.lookup(n),
+            ExprKind::Ident(n) => {
+                if self.find_var(n).is_none() && self.fns.contains_key(n) {
+                    // A function named as a value: whoever calls it may hand
+                    // it anything, so what is named is its door.
+                    self.fn_use(n, e, true);
+                }
+                self.lookup(n)
+            }
             ExprKind::List(items) => {
                 let mut el: Option<Ty> = None;
                 for i in items {
@@ -2776,6 +3395,17 @@ impl<'a> Ck<'a> {
                 t
             }
             ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Ident(f) if f == "_cg_layer_into")
+                    && args.len() == 2
+                    && !matches!(args[1].kind, ExprKind::Str(_))
+                    && !matches!(
+                        self.path_ty(&args[1]),
+                        Some(Ty::Text | Ty::Path | Ty::Channel(_))
+                    )
+                {
+                    // `x into xs` adds to a list without a check of `x`.
+                    self.unsafe_writes = true;
+                }
                 let t = self.call(callee, args, e.span);
                 // After the call's own check, so a value of the wrong type
                 // is said before what the function would do with it.
@@ -2859,6 +3489,8 @@ impl<'a> Ck<'a> {
                     let t = t.unwrap_or(Ty::Any);
                     ptys.push(t.clone());
                     self.define(p, t, true, annotated);
+                    // Whoever calls the function value hands it this.
+                    self.doubt(p);
                 }
                 let ret = match body {
                     LambdaBody::Expr(x) => {
@@ -3157,6 +3789,11 @@ impl<'a> Ck<'a> {
             if let Some(p) = params.get(i).or(rest) {
                 let held = matches!(p, Ty::Param(g) if preset.contains_key(g));
                 let p = subst(p, gens, &binds);
+                if held && !(self.trusted(&args[i]) && proves(t, &p)) {
+                    // `xs.push(v)` with a `v` that is not proven to be what
+                    // the list holds.
+                    self.unsafe_writes = true;
+                }
                 if held && !fits_d(t, &p, fresh_depth(&args[i])) && self.widen_soft(&soft, t) {
                     continue;
                 }
@@ -3293,15 +3930,30 @@ impl<'a> Ck<'a> {
                     self.check_bounds(&shown_name(name), &s, span);
                     // A value the checker cannot see is checked where it is
                     // passed, so a bad one coughs on the caller's line.
-                    if gens.is_empty() && args.len() == params.len() {
+                    let direct = gens.is_empty() && args.len() == params.len();
+                    if direct {
                         let tys = std::mem::take(&mut self.last_args);
                         for (i, (a, at)) in args.iter().zip(&tys).enumerate() {
-                            if needs_check(at, &params[i]) {
-                                let what = format!("{}: {}", shown_name(name), s.params[i].name);
-                                self.check_here(a, &params[i], &what);
+                            let want = &params[i];
+                            // An `Any` is checked here today. A value whose
+                            // type the checker has only on a built-in's word,
+                            // or a `List<Any>` for a `List<Int>`, is checked
+                            // here once the function has no guards of its own.
+                            let later = !needs_check(at, want)
+                                && crate::lower::ty::checks(want)
+                                && !(self.trusted(a) && proves(at, want));
+                            if !later && !needs_check(at, want) {
+                                continue;
+                            }
+                            let what = format!("{}: {}", shown_name(name), s.params[i].name);
+                            if self.interpolating > 0 || !self.check_at(a, want, &what, later) {
+                                // No check can be written here (inside a
+                                // string): the function keeps its guards.
+                                self.blocked.insert(name.clone());
                             }
                         }
                     }
+                    self.fn_use(name, callee, !direct);
                     return t;
                 }
                 if let Some(s) = stdlib::function(None, name) {
@@ -3958,6 +4610,10 @@ impl<'a> Ck<'a> {
             }
         }
         let rt = self.infer(receiver);
+        if crate::effects::MUTATORS.contains(&name) && has_any(&strip_opt(&rt)) {
+            // A write through an `Any`, or into a list of `Any`.
+            self.unsafe_writes = true;
+        }
         if !safe {
             self.must_be_value(receiver, &rt, &format!("`.{name}` is called on it"), span);
         }
