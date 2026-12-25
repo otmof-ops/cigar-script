@@ -1,0 +1,4 @@
+strength full
+pull consume(owned xs: List<Int>) -> Int { snuff xs.len() }
+stick data = [1, 2]
+exhale [1, 2].map(pack(v: Int) => consume(data) + v)

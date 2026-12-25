@@ -1,0 +1,5 @@
+strength medium
+stick a = [1]
+roll b = a
+b.push(2)
+exhale a

@@ -1,0 +1,7 @@
+strength full
+stick data = [1, 2]
+roll i = 0
+while i < data.len() {
+  i += 1
+}
+exhale i

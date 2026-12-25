@@ -1,0 +1,8 @@
+strength medium
+stick n = 1
+roll m = n
+m += 1
+stick t = "a"
+roll u = t
+u = u + "b"
+exhale n, m, t, u

@@ -1,0 +1,4 @@
+strength medium
+stick g = [[1]]
+for row in g { row.push(2) }
+exhale g

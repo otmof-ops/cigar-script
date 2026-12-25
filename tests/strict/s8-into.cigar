@@ -1,0 +1,6 @@
+strength full
+roll shared: List<Int> = []
+parallel(threads: 2) for n in 1..4 {
+  n into shared
+}
+exhale shared

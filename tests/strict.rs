@@ -424,6 +424,41 @@ fn a_cig_file_is_never_held_to_a_warning() {
     assert!(c.hints.iter().all(|h| !h.code.starts_with("W123")));
 }
 
+/// A `roll` nobody typed that becomes `Any` is `W1230` in a `.cigar` file
+/// (#22 L1). A `.cig` file that does the same is not told, denied or not.
+#[test]
+fn a_cig_file_with_a_roll_made_any_is_not_held_to_w1230() {
+    let src = "roll x = 1\nx = \"a\"\nroll xs = [1]\nxs.push(\"b\")\nexhale x, xs\n";
+    let all = Deny {
+        any: true,
+        warnings: true,
+    };
+    let c = deny(src, Kind::Cig, None, all);
+    assert!(c.errors.is_empty(), "{:?}", c.errors);
+    assert!(
+        c.warnings.iter().all(|w| w.code != "W1230"),
+        "{:?}",
+        c.warnings
+    );
+    assert!(c.hints.iter().all(|h| h.code != "W1230"), "{:?}", c.hints);
+    // The same text as a medium `.cigar` file is told, and still checks.
+    let m = deny(
+        &format!("strength medium\n{src}"),
+        Kind::Cigar,
+        None,
+        Deny::default(),
+    );
+    assert!(m.errors.is_empty(), "{:?}", m.errors);
+    assert_eq!(m.warnings.iter().filter(|w| w.code == "W1230").count(), 2);
+    // `--deny any` holds it as it holds a parameter.
+    let any = Deny {
+        any: true,
+        warnings: false,
+    };
+    let d = deny(&format!("strength medium\n{src}"), Kind::Cigar, None, any);
+    assert_eq!(d.errors.iter().filter(|e| e.code == "W1230").count(), 2);
+}
+
 /// Folding stops where a value is not known: a divisor read at run time,
 /// and a float quotient.
 #[test]

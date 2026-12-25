@@ -44,6 +44,17 @@ pub struct Output {
     pub resolutions: Vec<Resolution>,
     /// Which layer each `into` and `measure` chose, for `cigar explain --layers`.
     pub layers: Vec<LayerNote>,
+    /// Each `roll` with no written type that a later assignment made `Any`
+    /// (`W1230`, #22 L1): its place in the lowered text, and the finding.
+    /// The caller says it for a name the file itself declares: a warning at
+    /// medium, an error at full and under `--deny any`.
+    pub any_rolls: Vec<(usize, Diagnostic)>,
+    /// Each binding, assignment or `for` whose name holds a part of a named
+    /// value (`roll row = grid[0]`, `for row in grid`, `stick r = first(g)`
+    /// where `first` gives a part back), of a type a binding moves: where the
+    /// statement starts in the lowered text, and the name the part is of.
+    /// The ownership check, which sees no types, reads it (#22 S5).
+    pub parts: HashMap<usize, String>,
 }
 
 /// What a layer expression chose: where it is in the file as written, which
@@ -175,6 +186,7 @@ fn check_pass(
     ck.source = source;
     ck.strength = strength;
     ck.seeds = seeds.clone();
+    ck.effects = crate::effects::summarize(ast);
     ck.validate_decls();
     ck.validate_bounds();
     ck.check_impls();
@@ -213,6 +225,8 @@ fn check_pass(
             warnings: ck.warnings,
             resolutions: ck.resolutions,
             layers: ck.layers,
+            any_rolls: ck.any_rolls,
+            parts: ck.parts,
         },
         ck.widened,
     )
@@ -456,6 +470,31 @@ fn shape(t: &Ty) -> Shape {
     }
 }
 
+/// The wider of two types a name was found to hold. `join` reads an `Any`
+/// as fitting anything, so of a `List<Any>` and a `List<Int>` it can give
+/// either: the one with the `Any` is the wider.
+fn wider(a: &Ty, b: &Ty) -> Ty {
+    if has_any(a) && fits(b, a, true) {
+        a.clone()
+    } else if has_any(b) && fits(a, b, true) {
+        b.clone()
+    } else {
+        join(a, b)
+    }
+}
+
+/// Is there an `Any` in `t`?
+fn has_any(t: &Ty) -> bool {
+    match t {
+        Ty::Any => true,
+        Ty::List(a) | Ty::ListView(a) | Ty::Map(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Channel(a) => {
+            has_any(a)
+        }
+        Ty::KeyMap(a, b) => has_any(a) || has_any(b),
+        _ => false,
+    }
+}
+
 /// Does `t` name one of the type parameters `gens`?
 fn mentions(t: &Ty, gens: &[String]) -> bool {
     match t {
@@ -645,6 +684,9 @@ struct Var {
     decl: usize,
     /// A copy a null check made in an inner scope, not the name's own entry.
     narrowed: bool,
+    /// The `stick` this name is another name for a part of (`roll row =
+    /// g[0]`, `for row in g`): a write through it would change the `stick`.
+    stick_of: Option<String>,
 }
 
 struct FnCtx {
@@ -714,6 +756,13 @@ struct Ck<'a> {
     /// The parameter types a `pack` about to be read takes from where it is
     /// written.
     pack_params: Option<Vec<Option<Ty>>>,
+    /// What each function of the file writes (#22 D2).
+    effects: crate::effects::Table,
+    /// Each `roll` nobody typed that became `Any`: where it is declared in
+    /// the lowered text, and what to say (`W1230`).
+    any_rolls: Vec<(usize, Diagnostic)>,
+    /// The statements whose name holds a part of a named value.
+    parts: HashMap<usize, String>,
     seen: HashSet<(&'static str, usize, usize)>,
 }
 
@@ -765,6 +814,9 @@ impl<'a> Ck<'a> {
             widened: HashMap::new(),
             soft: None,
             pack_params: None,
+            effects: HashMap::new(),
+            any_rolls: Vec::new(),
+            parts: HashMap::new(),
             fn_assigned: Vec::new(),
             arm: None,
             seen: HashSet::new(),
@@ -955,7 +1007,7 @@ impl<'a> Ck<'a> {
             w
         };
         let w = match self.widened.get(decl) {
-            Some(old) => join(old, &w),
+            Some(old) => wider(old, &w),
             None => w,
         };
         self.widened.insert(*decl, w);
@@ -1256,6 +1308,7 @@ impl<'a> Ck<'a> {
                     konst: None,
                     decl: 0,
                     narrowed: false,
+                    stick_of: None,
                 },
             );
         }
@@ -1264,13 +1317,18 @@ impl<'a> Ck<'a> {
     /// A `roll` with no written type has, from the line that declares it,
     /// the widest type any assignment gives it: an earlier pass over the
     /// file found it. What it is first set to still narrows it.
-    fn seed(&mut self, n: &str, decl: usize) {
+    fn seed(&mut self, n: &str, at: Span) {
+        let decl = at.start;
         let wide = self.seeds.get(&decl).cloned();
+        let mut made_any = None;
         if let Some(v) = self.scopes.last_mut().and_then(|s| s.get_mut(n)) {
             v.decl = decl;
             if let Some(w) = wide {
                 let first = v.declared.clone();
-                let w = join(&w, &first);
+                let w = wider(&w, &first);
+                if has_any(&w) && !has_any(&first) {
+                    made_any = Some((first.clone(), w.clone()));
+                }
                 v.ty = match &w {
                     Ty::Opt(i)
                         if !matches!(first, Ty::Any | Ty::Null | Ty::Opt(_))
@@ -1281,6 +1339,192 @@ impl<'a> Ck<'a> {
                     _ => w.clone(),
                 };
                 v.declared = w;
+            }
+        }
+        // An `Any` nobody wrote, as an untyped parameter is (#22 L1): said
+        // at medium, and an error at full, for a name the file declares.
+        if let Some((first, w)) = made_any {
+            let msg = format!("`{n}` is `{w}`: it starts as a `{first}` and is given another type later; write its type");
+            let hint = format!(
+                "write `roll {n}: {first} = ...` to hold it to that, or `roll {n}: {w} = ...` to say the other is meant"
+            );
+            // Whether it is said depends on who wrote the declaration: the
+            // caller knows which text is the file's own.
+            let before = self.diags.len();
+            self.push("W1230", msg, Some(at), None, Some(hint));
+            if self.diags.len() > before {
+                let d = self.diags.pop().expect("just pushed");
+                self.any_rolls.push((at.start, d));
+            }
+        }
+    }
+
+    /// Is a value of this type held by reference, so that a second name for
+    /// it reaches the same value?
+    fn shared_ty(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Record(n, _) | Ty::Enum(n, _) => !self.prog.is_copy(n),
+            Ty::List(_) | Ty::Map(_) | Ty::KeyMap(..) | Ty::Set(_) | Ty::Any => true,
+            Ty::Opt(i) => self.shared_ty(i),
+            _ => false,
+        }
+    }
+
+    /// The `stick` a write through `e` would change, and the other name the
+    /// write goes through, if it is not the `stick`'s own: `g`, `g[0].x`,
+    /// a `roll` or a loop's name bound to a part of one, or a part a
+    /// function gives back of one.
+    fn stick_reached(&self, e: &Expr) -> Option<(String, Option<String>)> {
+        let mut base = e;
+        while let ExprKind::Member { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+            base = object;
+        }
+        match &base.kind {
+            ExprKind::Ident(n) => {
+                let var = self.find_var(n)?;
+                if !var.mutable {
+                    return Some((n.clone(), None));
+                }
+                var.stick_of.clone().map(|s| (s, Some(n.clone())))
+            }
+            ExprKind::Call { callee, args } => {
+                let ExprKind::Ident(f) = &callee.kind else {
+                    return None;
+                };
+                let fx = self.effects.get(f)?;
+                args.iter().enumerate().find_map(|(i, a)| {
+                    if fx.returns.get(i) != Some(&true) {
+                        return None;
+                    }
+                    self.stick_reached(a)
+                        .map(|(s, _)| (s, Some(format!("{f}(...)"))))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The name `e` is a part of: `grid` for `grid[0]` and `grid.rows`, and
+    /// for `first(grid)` when `first` gives back a part of what it is handed.
+    /// A name by itself is not a part of anything.
+    fn part_root(&self, e: &Expr) -> Option<String> {
+        let mut base = e;
+        let mut steps = 0;
+        while let ExprKind::Member { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+            base = object;
+            steps += 1;
+        }
+        match &base.kind {
+            ExprKind::Ident(n) if steps > 0 => Some(n.clone()),
+            ExprKind::Call { callee, args } => {
+                let ExprKind::Ident(f) = &callee.kind else {
+                    return None;
+                };
+                let fx = self.effects.get(f)?;
+                args.iter().enumerate().find_map(|(i, a)| {
+                    if fx.returns.get(i) != Some(&true) {
+                        return None;
+                    }
+                    match &a.kind {
+                        ExprKind::Ident(n) => Some(n.clone()),
+                        _ => self.part_root(a),
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Does a binding move a value of this type at full: a list, a map, a
+    /// set, a channel, or a record without `derive(Copy)`? As the ownership
+    /// check has it.
+    fn moves_ty(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Record(n, _) => !self.prog.is_copy(n),
+            Ty::List(_) | Ty::Map(_) | Ty::KeyMap(..) | Ty::Set(_) | Ty::Channel(_) => true,
+            Ty::Opt(i) => self.moves_ty(i),
+            _ => false,
+        }
+    }
+
+    /// Note, for the ownership check, that the statement at `at` gives a name
+    /// a part of a named value.
+    fn note_part(&mut self, at: usize, value: &Expr, t: &Ty) {
+        if self.moves_ty(t) {
+            if let Some(r) = self.part_root(value) {
+                self.parts.insert(at, r);
+            }
+        }
+    }
+
+    /// E1215 for a write that reaches a `stick` (#22 D2). `how` finishes the
+    /// sentence "`a` is a `stick` and ...". With `only_other`, a write
+    /// through the `stick`'s own name is left to the check that names it.
+    fn stick_write(&mut self, target: &Expr, how: &str, span: Span, only_other: bool) {
+        if !self.d2_applies() {
+            return;
+        }
+        let Some((stick, via)) = self.stick_reached(target) else {
+            return;
+        };
+        let (msg, hint) = match via {
+            None if only_other => return,
+            None => (
+                format!("`{stick}` is a `stick` and {how}"),
+                format!("declare it with `roll {stick} = ...` if it has to change, or hand over `{stick}.copy()`"),
+            ),
+            Some(v) => (
+                format!("`{stick}` is a `stick` and {how}: `{v}` is another name for what it holds"),
+                format!("give `{v}` a copy of its own with `.copy()`, or declare `{stick}` with `roll`"),
+            ),
+        };
+        self.err("E1215", msg, span, Some(hint));
+    }
+
+    /// `name`, a `roll` or a loop's name, now stands for what `value`
+    /// reaches: a part of a `stick`, or a value of its own.
+    fn point_at_stick(&mut self, name: &str, value: &Expr, t: &Ty) {
+        let of = if self.shared_ty(t) {
+            self.stick_reached(value).map(|(s, _)| s)
+        } else {
+            None
+        };
+        self.set_all(name, move |v| v.stick_of = of.clone());
+    }
+
+    /// A call of a function that writes through a parameter writes through
+    /// the argument: `add(a)` changes `a` when `add` pushes to what it is
+    /// given.
+    fn writes_through_call(&mut self, callee: &Expr, args: &[Expr]) {
+        if !self.d2_applies() {
+            return;
+        }
+        let ExprKind::Ident(f) = &callee.kind else {
+            return;
+        };
+        if f == "_cg_layer_into" && args.len() == 2 {
+            // `x into xs` adds to a list. Into a path it writes a file, and
+            // into a channel it sends, which changes neither name.
+            let holds = path_root_name(&args[1])
+                .and_then(|r| self.find_var(r))
+                .is_some_and(|v| {
+                    matches!(
+                        strip_opt(&v.declared),
+                        Ty::List(_) | Ty::Map(_) | Ty::KeyMap(..) | Ty::Set(_)
+                    )
+                });
+            if holds {
+                self.stick_write(&args[1], "`into` would add to it", args[1].span, false);
+            }
+            return;
+        }
+        let Some(fx) = self.effects.get(f).cloned() else {
+            return;
+        };
+        for (i, a) in args.iter().enumerate() {
+            if fx.params.get(i) == Some(&true) {
+                let how = format!("`{f}` writes through what it is given");
+                self.stick_write(a, &how, a.span, false);
             }
         }
     }
@@ -1755,8 +1999,14 @@ impl<'a> Ck<'a> {
                 self.copy_out(given, &ty);
                 self.define(name, ty, *mutable, annotated);
                 if *mutable && !annotated {
-                    self.seed(name, span.start);
+                    self.seed(name, *span);
                 }
+                if *mutable && self.d2_applies() {
+                    let t = self.lookup(name);
+                    self.point_at_stick(name, given, &t);
+                }
+                let held = self.lookup(name);
+                self.note_part(span.start, given, &held);
                 if let (false, Some(v)) = (*mutable, folded) {
                     self.set_const(name, v);
                 }
@@ -1937,7 +2187,10 @@ impl<'a> Ck<'a> {
                 }
             }
             Stmt::For {
-                var, iter, body, ..
+                var,
+                iter,
+                body,
+                span,
             } => {
                 let writes = self.writes(&body.stmts);
                 self.reset_narrowing(&writes);
@@ -1952,7 +2205,20 @@ impl<'a> Ck<'a> {
                     _ => Ty::Any,
                 };
                 self.scopes.push(HashMap::new());
-                self.define(var, el, true, false);
+                self.define(var, el.clone(), true, false);
+                if self.d2_applies() {
+                    // Each item is a part of what is looped over.
+                    self.point_at_stick(var, iter, &el);
+                }
+                if self.moves_ty(&el) {
+                    let of = match &iter.kind {
+                        ExprKind::Ident(n) => Some(n.clone()),
+                        _ => self.part_root(iter),
+                    };
+                    if let Some(r) = of {
+                        self.parts.insert(span.start, r);
+                    }
+                }
                 self.block(body);
                 self.scopes.pop();
                 self.reset_narrowing(&writes);
@@ -2251,7 +2517,7 @@ impl<'a> Ck<'a> {
                     let w = join(&var.declared, &new);
                     if w != var.declared && var.decl != 0 {
                         let all = match self.widened.get(&var.decl) {
-                            Some(old) => join(old, &w),
+                            Some(old) => wider(old, &w),
                             None => w.clone(),
                         };
                         self.widened.insert(var.decl, all);
@@ -2260,6 +2526,13 @@ impl<'a> Ck<'a> {
                         v.ty = w.clone();
                         v.declared = w.clone();
                     });
+                }
+                if op == AssignOp::Set && self.d2_applies() {
+                    // The name now stands for what it was just given.
+                    self.point_at_stick(n, value, &vt);
+                }
+                if op == AssignOp::Set {
+                    self.note_part(span.start, value, &vt);
                 }
             }
             AssignTarget::Index { object, index } => {
@@ -2283,6 +2556,7 @@ impl<'a> Ck<'a> {
                         self.must_be_value(object, &el, "an element is changed in place", span);
                     }
                 }
+                self.stick_write(object, "an element would be assigned", span, true);
                 if op == AssignOp::Set {
                     if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
                         self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
@@ -2324,6 +2598,7 @@ impl<'a> Ck<'a> {
                         self.expect(value, &vt, &ft, "E1201", hint);
                     }
                 }
+                self.stick_write(object, "a field would be assigned", span, true);
                 if let (Ty::Map(el), AssignOp::Set) = (strip_opt(&ot), op) {
                     // `m.k = v` sets a key of a map.
                     self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
@@ -2502,6 +2777,9 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Call { callee, args } => {
                 let t = self.call(callee, args, e.span);
+                // After the call's own check, so a value of the wrong type
+                // is said before what the function would do with it.
+                self.writes_through_call(callee, args);
                 self.after_call();
                 t
             }
@@ -3733,6 +4011,12 @@ impl<'a> Ck<'a> {
             // be written to. Refused at medium and above. The ListView
             // arm above runs first for read-only lists, so this one only
             // fires for a writable receiver whose root is a `stick`.
+            if STICK_MUTATORS.contains(&name)
+                && matches!(strip_opt(&recv), Ty::List(_) | Ty::Map(_))
+            {
+                let how = format!("`.{name}` would write through it");
+                self.stick_write(receiver, &how, span, true);
+            }
             if self.d2_applies()
                 && STICK_MUTATORS.contains(&name)
                 && matches!(strip_opt(&recv), Ty::List(_) | Ty::Map(_))
@@ -3839,6 +4123,21 @@ impl<'a> Ck<'a> {
                 }
                 match found {
                     Some((i, m, im)) => {
+                        // A method that writes through `self`, or through
+                        // what it is handed, writes through a `stick` given
+                        // as that (#22 D2).
+                        let func = types::impl_fn_name(&i.name, &im.for_ty, name);
+                        if let Some(fx) = self.effects.get(&func).cloned() {
+                            let how = format!("`.{name}` writes through what it is given");
+                            if fx.params.first() == Some(&true) {
+                                self.stick_write(receiver, &how, span, false);
+                            }
+                            for (k, a) in args.iter().enumerate() {
+                                if fx.params.get(k + 1) == Some(&true) {
+                                    self.stick_write(a, &how, a.span, false);
+                                }
+                            }
+                        }
                         self.resolutions.push(Resolution::Method {
                             recv_start: receiver.span.start,
                             recv_end: receiver.span.end,

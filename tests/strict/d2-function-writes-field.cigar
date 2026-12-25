@@ -1,0 +1,6 @@
+strength medium
+record P { x: Int }
+pull bump(p: P) { p.x += 1 }
+stick p = P { x: 1 }
+bump(p)
+exhale p.x

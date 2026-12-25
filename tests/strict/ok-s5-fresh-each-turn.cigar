@@ -1,0 +1,11 @@
+strength full
+pull consume(owned xs: List<Int>) -> Int { snuff xs.len() }
+for i in 1..3 {
+  stick d = [i]
+  exhale consume(d)
+}
+roll e = [1]
+for i in 1..3 {
+  exhale consume(e)
+  e = [i]
+}

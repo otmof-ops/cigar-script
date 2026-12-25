@@ -1,0 +1,5 @@
+strength medium
+record P { x: Int }
+stick ps = [P { x: 1 }]
+for p in ps { p.x = 2 }
+exhale ps[0].x

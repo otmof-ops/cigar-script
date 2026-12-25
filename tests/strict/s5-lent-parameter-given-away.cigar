@@ -1,0 +1,7 @@
+strength full
+pull consume(owned xs: List<Int>) -> Int { snuff xs.len() }
+pull f(xs: List<Int>) -> Int { snuff consume(xs) }
+roll d: List<Int> = [1]
+exhale f(d)
+d.push(2)
+exhale d

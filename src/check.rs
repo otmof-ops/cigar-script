@@ -355,6 +355,19 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     });
     let mut errors = out.errors;
     let mut warnings = out.warnings;
+    let parts = out.parts;
+    // A `roll` nobody typed that became `Any` (#22 L1), for the names the
+    // file itself declares: what the lowering writes is not the file's.
+    for (at, d) in out.any_rolls {
+        if !lowered.copied(at) {
+            continue;
+        }
+        if effective == Strength::Full || env.deny.any {
+            errors.push(d);
+        } else if effective == Strength::Medium {
+            warnings.push(d);
+        }
+    }
     // What a strict checker says that is not a type error (#22, L1-L4).
     let written = |p: usize| lowered.copied(p);
     let found = crate::phases::phase("typeck", || {
@@ -372,7 +385,7 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     warnings.extend(found.warnings);
     if effective == Strength::Full {
         errors.extend(crate::phases::phase("own", || {
-            own::check(&ast, &lowered.program, &original)
+            own::check(&ast, &lowered.program, &original, &parts)
         }));
     } else if effective == Strength::Medium && own::crosses(&lowered.program) {
         // A medium file's calls into full functions (#22 D3).

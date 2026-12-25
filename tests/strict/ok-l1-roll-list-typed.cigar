@@ -1,0 +1,4 @@
+strength full
+roll xs: List<Any> = [1]
+xs.push("a")
+exhale xs

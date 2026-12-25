@@ -1,0 +1,6 @@
+strength full
+roll grid: List<List<Int>> = [[0], [1]]
+parallel(threads: 2) for n in 1..4 {
+  for row in grid { row.push(n) }
+}
+exhale grid

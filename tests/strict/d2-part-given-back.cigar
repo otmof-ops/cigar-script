@@ -1,0 +1,5 @@
+strength medium
+pull first(g: List<List<Int>>) -> List<Int> { snuff g[0] }
+stick g: List<List<Int>> = [[1]]
+first(g).push(2)
+exhale g

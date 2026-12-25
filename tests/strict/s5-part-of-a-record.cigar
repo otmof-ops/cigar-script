@@ -1,0 +1,8 @@
+strength full
+record R { items: List<Int> }
+pull eat(owned r: R) -> Int { snuff r.items.len() }
+roll r = R { items: [1] }
+roll part = r.items
+exhale eat(r)
+part.push(2)
+exhale part

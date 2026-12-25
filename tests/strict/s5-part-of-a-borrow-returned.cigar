@@ -1,0 +1,6 @@
+strength full
+pull first(borrow g: List<List<Int>>) -> List<Int> { snuff g[0] }
+roll grid: List<List<Int>> = [[1]]
+roll row = first(grid)
+row.push(2)
+exhale grid

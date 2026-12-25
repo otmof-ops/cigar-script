@@ -8,6 +8,44 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A value has one owner at full, through parts, functions and `try`
+  (#22, S5 to S7).** Accepted before, refused now:
+  - a part kept under another name: `roll part = r.items` / `eat(r)` /
+    `part.push(2)` is `E1503`, and storing or giving away a part
+    (`keep.push(row)` in a `for` over `grid`) is `E1502`. The type checker
+    tells the ownership check which bindings hold a part of a type that moves;
+  - a function and what is outside it: giving away a name declared outside
+    the function is `E1502`, and giving a name away while a function that
+    reads it is called later is `E1503`; a parameter with no mode is lent and
+    cannot be given away (`E1502`);
+  - a function value that gives away what it captured and is called twice,
+    or handed to `map` or `each`, is `E1501`;
+  - a name given away in a `try` is `E1503` in its `ashtray` and after it,
+    and `E1501` in `finally`; a `while` condition that gives away is `E1501`.
+  Tests: `binding_moves_at_full`, `closure_capture_borrows_or_moves`,
+  `possibly_moved_is_moved`.
+
+- **A `stick` is not changed through another name or a call, and a
+  `parallel` turn writes nothing shared through one (#22, D2 and S8).** The
+  checker now reads what every function writes (`src/effects.rs`): the
+  parameters it writes through, the names from outside it writes, and the
+  parameters it gives a part of back. Accepted before, refused now:
+  - `E1215`: `roll b = a` / `b.push(2)` with a `stick` `a`; `for row in g
+    { row.push(2) }`; `add(a)` where `add` pushes to its parameter, directly
+    or through another function; `c.bump()` where the `impl` writes `self`;
+    `first(g).push(2)`; `1 into xs`;
+  - `E1521`, in a `parallel` turn: a call of a function, a method or a
+    function value that writes a name from outside or the argument it is
+    handed; `n into shared`; `for row in grid { row.push(n) }`.
+  A function value handed in as an argument, and a function of another
+  module, are not followed. Tests: `stick_is_deeply_immutable`,
+  `parallel_body_cannot_write_shared`.
+- **`W1230` for a `roll` nobody typed that becomes `Any` (#22, L1).**
+  `roll x = 1` / `x = "a"`, and `roll xs = [1]` / `xs.push("a")`: a warning
+  at medium, where the program still runs, and an error at full and under
+  `--deny any`, with both types to write in the message. A `.cig` file is
+  never held to it. Test: `any_parameters_warn_and_full_refuses_them`.
+
 - **Three words were keywords where their syntax does not begin (#22, D1).**
   Every reserved word was tried in every place a name can stand, at each
   strength (595 programs); three places read a name as the keyword:
