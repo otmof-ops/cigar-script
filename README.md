@@ -109,7 +109,7 @@ broke.
 | the experience warning | **built** ([#7](https://github.com/otmof-ops/cigar-script/issues/7)). Asked once per project when a file first goes to `strength full`; the answer is kept in the person's state folder |
 | `cigar fmt` and `cigar-lsp` | **built** ([#16](https://github.com/otmof-ops/cigar-script/issues/16)). The formatter is idempotent and runs over the lexer `cigar check` uses; `cigar-lsp` speaks LSP over stdio from the same crates |
 | the VS Code extension and the tree-sitter grammar | **built** ([#16](https://github.com/otmof-ops/cigar-script/issues/16)), in `editors/`; installed from source or a VSIX today, not published to a marketplace yet |
-| compiling a `.cigar` file | **built**, in [CigCompile](https://github.com/otmof-ops/cig-compile): `cigcompile build x.cigar` compiles what `cigar run` runs, and its suite holds every program of this repository's corpus, fixtures and benchmarks to `cigar run`, at every strength and with both back ends. **Not built:** a run-time error's place shown as written ([roadmap](docs/roadmap.md#compiling)) |
+| compiling a `.cigar` file | **built**, in [CigCompile](https://github.com/otmof-ops/cig-compile): `cigcompile build x.cigar` compiles what `cigar run` runs, and its suite holds every program of this repository's corpus, fixtures and benchmarks to `cigar run`, at every strength and with both back ends, a run-time error's place as written included ([roadmap](docs/roadmap.md#compiling)) |
 | carton | **not built** ([#15](https://github.com/otmof-ops/cigar-script/issues/15)) |
 | `cig explain E1101` | no page yet: the codes are registered in cig when CigarScript ships; the message says all of it |
 

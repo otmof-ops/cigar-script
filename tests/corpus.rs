@@ -12,6 +12,9 @@ use std::process::Command;
 
 use cigarscript::check::{check_file_source, Kind};
 
+#[path = "common/as_written.rs"]
+mod as_written;
+
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
 }
@@ -166,62 +169,124 @@ fn a_boundary_error_points_at_its_own_line() {
     assert!(stderr.contains(&at), "want {at} in\n{stderr}");
 }
 
-/// A compiler that builds what a file lowers to shows its program's errors
-/// as `cigar run` does, through `Prepared::as_written`. For every runtime
-/// case: the program `cigar run` built, started by itself, says its error
-/// where it is in the lowered text, and read through the map that is what
-/// `cigar run` said.
+/// The one program in a run's own cache: what `cigar run` built for a case.
+fn built_in(state: &Path, case: &Path) -> PathBuf {
+    std::fs::read_dir(state.join("cache/cigar/run"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.is_file()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .unwrap_or_else(|| panic!("{}: cigar run kept no program", shown(case)))
+}
+
+/// What a program says on standard error, started by itself from the
+/// case's folder.
+fn said_alone(program: &Path, case: &Path, state: &Path) -> String {
+    let mut c = Command::new(program);
+    c.args(["--plain", "--no-color", "--"])
+        .current_dir(case.parent().unwrap())
+        .env("XDG_CACHE_HOME", state.join("cache"))
+        .env("CIGSCRIPT_HOME", state.join("cig"))
+        .env("NO_COLOR", "1");
+    // ETXTBSY: another test's fork can still hold a program just written.
+    let mut tries = 0;
+    let out = loop {
+        match c.output() {
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) && tries < 80 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            other => break other.expect("the program runs"),
+        }
+    };
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+/// A program shows its run-time errors where the file was written, by
+/// itself: it carries the file and the lowering's map (cig's decision
+/// 0021), and `cigar run` passes its output on as it is. For every runtime
+/// case, three things are held:
+///
+/// - what `cigar run` said ends with what its program says alone;
+/// - a file that was lowered has a program with section `written`;
+/// - what the program says is what the reader of error output `cigar run`
+///   used before ([`as_written`]) makes of the same program built without
+///   the section, which shows its places in the lowered text.
 #[test]
-fn a_programs_errors_read_as_written_are_what_cigar_run_shows() {
+fn a_program_shows_its_errors_as_written_by_itself() {
+    use cigscript::program;
     let mut wrong = Vec::new();
     let mut moved = 0;
     for case in cases("runtime") {
         let state = tempfile::tempdir().unwrap();
         let (_, _, said) = run(&case, state.path());
-        // The cache is this run's own: the one program in it is the case's.
-        let built = std::fs::read_dir(state.path().join("cache/cigar/run"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| {
-                p.is_file()
-                    && !p
-                        .file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-            })
-            .unwrap_or_else(|| panic!("{}: cigar run kept no program", shown(&case)));
-        let out = Command::new(&built)
-            .args(["--plain", "--no-color", "--"])
-            .current_dir(case.parent().unwrap())
-            .env("XDG_CACHE_HOME", state.path().join("cache"))
-            .env("CIGSCRIPT_HOME", state.path().join("cig"))
-            .env("NO_COLOR", "1")
-            .output()
-            .expect("the program runs");
-        let raw = String::from_utf8_lossy(&out.stderr).to_string();
-        let name = case.file_name().unwrap().to_string_lossy().to_string();
-        let prepared = cigarscript::prepare::prepare(
-            &case,
-            &name,
-            &std::fs::read_to_string(&case).unwrap(),
-            None,
-            cigarscript::prepare::Render {
-                json: false,
-                plain: true,
-                color: false,
-            },
-        )
-        .unwrap_or_else(|()| panic!("{}: should check", shown(&case)));
-        let read = prepared.as_written(&raw);
+        let built = built_in(state.path(), &case);
+        let alone = said_alone(&built, &case, state.path());
         // `cigar run` says what its check said (warnings, the notice about
         // full) and then what the program said.
-        if !said.ends_with(&read) || read.is_empty() {
+        if !said.ends_with(&alone) || alone.is_empty() {
             wrong.push(format!(
-                "{}:\n--- cigar run\n{said}--- the program, read as written\n{read}--- the program\n{raw}",
+                "{}:\n--- cigar run\n{said}--- its program, alone\n{alone}",
+                shown(&case)
+            ));
+            continue;
+        }
+        let checked = check(&case);
+        let bytes = std::fs::read(&built).unwrap();
+        let loaded = program::read(&mut std::io::Cursor::new(&bytes))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{}: not a program", shown(&case)));
+        let carries = loaded.entry(cigscript::written::SECTION).is_some();
+        if carries != checked.map.is_some() {
+            wrong.push(format!(
+                "{}: lowered: {}, and its program carries section `written`: {carries}",
+                shown(&case),
+                checked.map.is_some()
+            ));
+            continue;
+        }
+        let Some(map) = checked.map.as_ref() else {
+            continue;
+        };
+        // The same program without the section, on the same runtime.
+        let r = loaded.record().expect("a format 2 program");
+        let bare = program::Build::new(
+            &r.name,
+            &r.file,
+            &checked.source_as_cigscript_saw_it,
+            &r.compiler,
+            &r.target,
+        );
+        let bare = program::append2(&bytes[..loaded.start as usize], &bare).unwrap();
+        let path = state
+            .path()
+            .join(format!("bare{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, bare).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let lowered = said_alone(&path, &case, state.path());
+        let mut places = as_written::AsWritten::new(
+            &r.file,
+            map,
+            &checked.source_as_cigscript_saw_it,
+            &checked.source_as_written,
+        );
+        let read = as_written::read(&mut places, &lowered);
+        if alone != read {
+            wrong.push(format!(
+                "{}:\n--- the program\n{alone}--- without its map, read as written\n{read}--- without its map\n{lowered}",
                 shown(&case)
             ));
         }
-        moved += usize::from(raw != read);
+        moved += usize::from(lowered != alone);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // Without a case whose place the lowering moved, this held nothing.

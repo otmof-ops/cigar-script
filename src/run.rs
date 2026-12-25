@@ -9,15 +9,20 @@
 //! carries cig's runtime, so the program is `cigar` itself with the lowered
 //! script appended; it is kept in cigar's cache, named by its content, so
 //! running the same file again starts at once.
+//!
+//! A medium or full file is lowered, and its program carries the file as
+//! written with the lowering's map (the program's section `written`): the
+//! program itself shows a run-time error where the file was written, and
+//! its output goes to the terminal as it is.
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use cigscript::cli::Ctx;
 use cigscript::diagnostics::usage;
-use cigscript::program::Program;
+use cigscript::program::Build;
 
 use crate::check::{check_file_source, Kind as FileKind};
 use crate::cli::exit;
@@ -106,12 +111,20 @@ pub fn run_file(ctx: &Ctx, path: &Path, f: &RunFlags) -> i32 {
         .map(|s| s.to_string_lossy().to_string())
         .filter(|s| cigscript::program::good_name(s))
         .unwrap_or_else(|| "script".to_string());
-    let program = Program::new(
+    let mut program = Build::new(
         &stem,
         &name,
         &checked.source_as_cigscript_saw_it,
         &format!("cigar {}", env!("CARGO_PKG_VERSION")),
+        env!("CIGAR_TARGET"),
     );
+    // Where each place of the lowered text was written: the program shows
+    // its errors there by itself.
+    if let Some(places) = checked.places() {
+        program
+            .sections
+            .push(cigscript::written::section_of(places));
+    }
     let exe = match built(&program) {
         Ok(p) => p,
         Err(e) => {
@@ -145,11 +158,6 @@ pub fn run_file(ctx: &Ctx, path: &Path, f: &RunFlags) -> i32 {
     }
     cmd.arg("--").args(&f.args);
     let _ = io::stdout().flush();
-    // Its errors come through cigar, which shows each place as it is
-    // written in the file rather than as it was lowered.
-    if checked.map.is_some() && !ctx.json {
-        cmd.stderr(Stdio::piped());
-    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -158,175 +166,10 @@ pub fn run_file(ctx: &Ctx, path: &Path, f: &RunFlags) -> i32 {
             return exit::USAGE;
         }
     };
-    let err = child.stderr.take();
-    let waited = crate::phases::phase("run", || {
-        if let (Some(err), Some(map)) = (err, checked.map.as_ref()) {
-            relay(
-                err,
-                AsWritten::new(
-                    &name,
-                    map,
-                    &checked.source_as_cigscript_saw_it,
-                    &checked.source_as_written,
-                ),
-            );
-        }
-        child.wait()
-    });
+    let waited = crate::phases::phase("run", || child.wait());
     match waited {
         Ok(s) => s.code().unwrap_or(1),
         Err(_) => 1,
-    }
-}
-
-/// The offset of each line's start.
-fn line_starts(text: &str) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect()
-}
-
-/// The text of line `n` (1-based), without its line end.
-fn line_of(text: &str, starts: &[usize], n: usize) -> Option<String> {
-    let s = *starts.get(n.checked_sub(1)?)?;
-    let e = starts.get(n).map(|e| e - 1).unwrap_or(text.len());
-    Some(text.get(s..e.max(s))?.trim_end_matches('\r').to_string())
-}
-
-/// Line and column (1-based, in characters) of an offset.
-fn line_col(text: &str, starts: &[usize], at: usize) -> (usize, usize) {
-    let line = starts.partition_point(|&s| s <= at);
-    let col = text
-        .get(starts[line - 1]..at)
-        .map(|t| t.chars().count())
-        .unwrap_or(0)
-        + 1;
-    (line, col)
-}
-
-/// A program's error output, line by line, with each place cig shows in the
-/// lowered text (`--> file:L:C`, the line, the caret) rewritten to the file
-/// as written. A place in what cigar appended after the file is left as it
-/// is. `cigar run` shows a program's errors through this; a compiler that
-/// built the same text reads its program's errors the same way
-/// ([`crate::prepare::Prepared::as_written`]).
-pub struct AsWritten<'a> {
-    map: &'a crate::check::SourceMap,
-    written: &'a str,
-    lowered: &'a str,
-    /// The offset of each line's start, in the lowered text and as written.
-    ls: Vec<usize>,
-    ws: Vec<usize>,
-    /// What a line that names a place in the file starts with.
-    arrow: String,
-    /// An error being rewritten: its lowered offset, and where it is written.
-    open: Option<(usize, usize, usize, usize, bool)>,
-}
-
-impl<'a> AsWritten<'a> {
-    /// For the file shown as `name`, lowered to `lowered` from `written`.
-    pub fn new(
-        name: &str,
-        map: &'a crate::check::SourceMap,
-        lowered: &'a str,
-        written: &'a str,
-    ) -> AsWritten<'a> {
-        AsWritten {
-            map,
-            written,
-            lowered,
-            ls: line_starts(lowered),
-            ws: line_starts(written),
-            arrow: format!("  --> {name}:"),
-            open: None,
-        }
-    }
-
-    /// One line of the output, without its line end, as it is to be shown.
-    pub fn line(&mut self, line: &str) -> String {
-        let (map, written, lowered) = (self.map, self.written, self.lowered);
-        if let Some(rest) = line.strip_prefix(&self.arrow) {
-            let mut nums = rest.splitn(2, ':').map(|n| n.trim().parse::<usize>().ok());
-            if let (Some(Some(l)), Some(Some(c))) = (nums.next(), nums.next()) {
-                let at = self.ls.get(l.wrapping_sub(1)).and_then(|&s| {
-                    let t = lowered.get(s..)?;
-                    Some(
-                        s + t
-                            .char_indices()
-                            .nth(c.saturating_sub(1))
-                            .map(|(i, _)| i)
-                            .unwrap_or(0),
-                    )
-                });
-                if let Some((p, o)) = at.and_then(|p| map.original(p).map(|o| (p, o))) {
-                    let own = map.written(p);
-                    let (wl, mut wc) = line_col(written, &self.ws, o);
-                    if !own {
-                        // Text the lowering wrote: the whole statement.
-                        let text = line_of(written, &self.ws, wl).unwrap_or_default();
-                        wc = text.chars().take_while(|c| c.is_whitespace()).count() + 1;
-                    }
-                    self.open = Some((p, o, wl, wc, own));
-                    return format!("{}{wl}:{wc}", self.arrow);
-                }
-            }
-            self.open = None;
-        } else if let Some((p, o, wl, wc, own)) = self.open {
-            let gutter = line
-                .find(" |")
-                .filter(|&i| line[..i].trim().chars().all(|c| c.is_ascii_digit()));
-            match gutter {
-                Some(i) if !line[..i].trim().is_empty() => {
-                    // `L | text`: the line as written.
-                    let text = line_of(written, &self.ws, wl).unwrap_or_default();
-                    return format!("{:>w$} | {text}", wl, w = i);
-                }
-                Some(i) if line[i + 2..].trim_start().starts_with('^') => {
-                    // The caret, under the same thing in the line as written.
-                    let text = line_of(written, &self.ws, wl).unwrap_or_default();
-                    let carets = line[i + 2..].trim().chars().filter(|c| *c == '^').count();
-                    let len = if own {
-                        let end = map
-                            .original(p + carets)
-                            .filter(|e| *e > o)
-                            .unwrap_or(o + carets);
-                        written
-                            .get(o..end)
-                            .map(|t| t.lines().next().unwrap_or("").chars().count())
-                            .unwrap_or(1)
-                    } else {
-                        text.trim().chars().count()
-                    };
-                    self.open = None;
-                    return format!(
-                        "{} | {}{}",
-                        " ".repeat(i),
-                        " ".repeat(wc - 1),
-                        "^".repeat(len.max(1))
-                    );
-                }
-                Some(_) => {}
-                None => self.open = None,
-            }
-        }
-        line.to_string()
-    }
-}
-
-/// Copy the program's error output to cigar's own, each place as written.
-fn relay(err: impl Read, mut places: AsWritten<'_>) {
-    let mut out = io::stderr();
-    let mut reader = BufReader::new(err);
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(&raw);
-        let line = line.trim_end_matches(['\n', '\r']);
-        let _ = writeln!(out, "{}", places.line(line));
     }
 }
 
@@ -348,7 +191,7 @@ pub fn cache_dir() -> PathBuf {
 
 /// The program's executable: cigar with the script appended, built once
 /// per script and cigar.
-fn built(program: &Program) -> io::Result<PathBuf> {
+fn built(program: &Build) -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
     let meta = fs::metadata(&me)?;
     let stamp = meta
@@ -357,12 +200,22 @@ fn built(program: &Program) -> io::Result<PathBuf> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // The script's hash, and which cigar built it.
-    // The script (its whole hash), the file it names in errors and records,
-    // what built it, and which cigar it is appended to.
+    // What the program is made of, in one hash: the script, and every
+    // other section with its id (the file as written and its map, for a
+    // file that was lowered). Two files that lower to the same script are
+    // two programs: each shows its errors in its own text.
+    let mut content = program.source.as_bytes().to_vec();
+    for s in &program.sections {
+        content.push(0);
+        content.extend_from_slice(s.id.as_bytes());
+        content.push(0);
+        content.extend_from_slice(&s.bytes);
+    }
+    // That hash, the file it names in errors and records, what built it,
+    // and which cigar it is appended to.
     let key = format!(
         "{}-{:016x}-{:x}-{:x}",
-        program.sha256,
+        cigscript::program::sha256_hex(&content),
         fnv(format!("{}\0{}", program.file, program.compiler).as_bytes()),
         meta.len(),
         stamp
@@ -382,7 +235,7 @@ fn built(program: &Program) -> io::Result<PathBuf> {
         return Ok(path);
     }
     let runtime = fs::read(&me)?;
-    let bytes = cigscript::program::append(&runtime, program);
+    let bytes = cigscript::program::append2(&runtime, program).map_err(io::Error::other)?;
     let tmp = dir.join(format!(".{}-{key}.{}", program.name, std::process::id()));
     // A new file, never one already there (nor what a link there points at).
     let mut open = fs::OpenOptions::new();

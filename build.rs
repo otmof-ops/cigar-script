@@ -18,6 +18,12 @@ fn main() {
     let language_md = PathBuf::from(&manifest_dir).join("docs/LANGUAGE.md");
     println!("cargo:rerun-if-changed=docs/LANGUAGE.md");
     println!("cargo:rerun-if-changed=build.rs");
+    // The target cigar is built for: what the record of a program `cigar
+    // run` builds names as its target.
+    println!(
+        "cargo:rustc-env=CIGAR_TARGET={}",
+        env::var("TARGET").expect("TARGET")
+    );
 
     let md = fs::read_to_string(&language_md)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", language_md.display()));

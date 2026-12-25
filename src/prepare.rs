@@ -13,9 +13,8 @@ use std::path::Path;
 
 use cigscript::cli::Ctx;
 
-use crate::check::{check_file_source, Kind, SourceMap};
+use crate::check::{check_file_source, Kind};
 use crate::features::Strength;
-use crate::run::AsWritten;
 
 /// How diagnostics are shown: the flags `cigcompile` was given.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +25,7 @@ pub struct Render {
 }
 
 /// A `.cigar` file that checked.
+#[derive(Debug)]
 pub struct Prepared {
     /// The CigScript to compile: what `cigar run` runs for this file.
     pub source: String,
@@ -33,44 +33,13 @@ pub struct Prepared {
     pub strength: Strength,
     /// Each warning, rendered, for the caller to say (or keep to say again).
     pub warnings: Vec<String>,
-    /// The file as written, the name it is shown by, and where each place
-    /// of `source` was written (a medium or full file; a mild file is its
-    /// own text).
-    written: String,
-    shown: String,
-    map: Option<SourceMap>,
-}
-
-impl std::fmt::Debug for Prepared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Prepared")
-            .field("source", &self.source)
-            .field("strength", &self.strength)
-            .field("warnings", &self.warnings)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Prepared {
-    /// A program's error output with each place it shows in `source` shown
-    /// where the file was written, as `cigar run` shows the errors of the
-    /// program it runs. A compiled program carries `source` and shows its
-    /// places there: the line is the same line, and the column, the text
-    /// and the caret are the lowered text's. This is the way from one to
-    /// the other.
-    pub fn as_written(&self, stderr: &str) -> String {
-        let Some(map) = &self.map else {
-            return stderr.to_string();
-        };
-        let mut places = AsWritten::new(&self.shown, map, &self.source, &self.written);
-        stderr
-            .split_inclusive('\n')
-            .map(|l| {
-                let body = l.trim_end_matches(['\n', '\r']);
-                format!("{}{}", places.line(body), &l[body.len()..])
-            })
-            .collect()
-    }
+    /// For a medium or full file, the body of the program's section
+    /// `written` (cig's decision 0021): the file as written and where each
+    /// place of `source` was written in it. A program that carries it
+    /// shows a run-time error where the file was written, as `cigar run`
+    /// does, whose programs carry the same section. `None` for a mild
+    /// file, which is its own text.
+    pub places: Option<Vec<u8>>,
 }
 
 /// Check the `.cigar` file at `path` (its text is `text`; `shown` is the
@@ -109,12 +78,11 @@ pub fn prepare(
                 .replacen("error[", "warning[", 1)
         })
         .collect();
+    let places = checked.places();
     Ok(Prepared {
         source: checked.source_as_cigscript_saw_it,
         strength: checked.strength,
         warnings,
-        written: checked.source_as_written,
-        shown: shown.to_string(),
-        map: checked.map,
+        places,
     })
 }
