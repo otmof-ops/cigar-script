@@ -134,8 +134,9 @@ cig unburn <run-id>                               # changed your mind
 The run is `cig run`'s: plans, journals, rollback and run records are cig's, and
 `cig runs` lists them. A `.cig` file runs the same way (`cigar run tidy.cig`),
 or under `cig` directly. Compiling a `.cigar` file to a program is
-[CigCompile's](https://github.com/otmof-ops/cig-compile) job, and it is not
-built yet; see the [roadmap](../roadmap.md).
+[CigCompile's](https://github.com/otmof-ops/cig-compile) job: `cigcompile
+build tidy.cigar` makes the program that does what `cigar run tidy.cigar`
+does; see the [roadmap](../roadmap.md#compiling).
 
 ## Where mild stops
 

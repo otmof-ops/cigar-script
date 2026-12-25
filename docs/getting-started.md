@@ -4,8 +4,10 @@ Ten minutes: install `cigar`, check and run your first `.cigar`
 file, declare a strength, write a small medium program, read the errors the
 checker adds, turn a file down with `--strength`, and put the check in CI.
 
-`cigar check` checks a file and `cigar run` runs it. `cigar` does not compile a
-program yet; the [roadmap](roadmap.md) says when that comes.
+`cigar check` checks a file and `cigar run` runs it. `cigar` does not compile:
+[CigCompile](https://github.com/otmof-ops/cig-compile) does (`cigcompile build
+tidy.cigar`), and the program does what `cigar run` does; the
+[roadmap](roadmap.md#compiling) says what is held and what is not there yet.
 
 ## 1. Install cigar
 

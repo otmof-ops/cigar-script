@@ -34,6 +34,7 @@ issue behind each step. It changes as the work does.
 | **13. carton** | packages, with no install scripts by design | [#15](https://github.com/otmof-ops/cigar-script/issues/15) | not built |
 | **14. the language server** | `cigar-lsp`, `cigar fmt`, editor extensions | [#16](https://github.com/otmof-ops/cigar-script/issues/16) | **built**: `cigar fmt` (idempotent, over cigscript's lexer), `cigar-lsp` (LSP over stdio, from the checker's own crates), the tree-sitter grammar and the VS Code extension are in `editors/`. Not published to a marketplace yet |
 | **15. benchmarks** | each strength's checking cost, the superset no slower than CigScript, what types buy | [#17](https://github.com/otmof-ops/cigar-script/issues/17) | **built**: `bench/bench.toml` measures `cigar check` at every strength, the superset against `cig run`, generics-heavy inference and exhaustive `match`, the examples corpus, and today's runtime against the memory decision's three programs. The nightly posts to `bench-history` |
+| **16. compiling** | `cigcompile build x.cigar`: the program `cigar run` runs, compiled by CigCompile through the one way a `.cig` script goes | [cig-script#339](https://github.com/otmof-ops/cig-script/issues/339), step C1 | **built**: every program of the corpus, the fixtures and the benchmarks runs compiled as `cigar run` runs it, at every strength, with both back ends. **Not built:** a run-time error's place shown as written |
 
 ## What is next
 
@@ -44,14 +45,48 @@ issue behind each step. It changes as the work does.
   segments. A program written now does not change when they arrive.
 - Run-time errors inside modules and the lowering's helpers reported where
   they happened.
-- Compiling a `.cigar` file, and the decisions #1 to #5 in final form.
+- A compiled program's run-time errors shown where the file was written,
+  which waits on cig's runtime (below).
+- The decisions #1 to #5 in final form.
 
 ## Compiling
 
-`cigar` checks and runs; it does not compile. CigCompile compiles CigScript
-today, as [its roadmap](https://github.com/otmof-ops/cig-compile/blob/main/docs/roadmap.md)
-says, and compiling a `.cigar` file through it comes later. Until then
-`cigar run` runs it.
+`cigcompile build x.cigar` compiles a `.cigar` file
+([CigCompile](https://github.com/otmof-ops/cig-compile)). It checks the file
+with this repository's checker, at the strength the file declares or
+`--strength` names, and compiles the CigScript the file lowers to: the same
+text `cigar run` runs, on the way every `.cig` script takes, to bytecode and
+to machine code. `cigar` itself still checks and runs; it does not compile.
+
+**What is held.** CigCompile's suite runs every program of
+`tests/corpus/run`, `tests/corpus/runtime`, `tests/fixtures` and
+`bench/fixtures` under `cigar run` and as the program `cigcompile build
+--stage c` makes, with each back end, at the strength the file declares and
+a mild file also at medium and at full. The two must give the same standard
+output, the same standard error, the same exit code and the same files, and
+for a program that burns the same journal and the same files after `cig
+unburn`. A file `cigar run` refuses is refused by the build in the same
+words.
+
+**What a compiled program does not have.**
+
+- **A run-time error's place as written.** `cigar run` shows a run-time
+  error where it is in the file as written. A compiled program of a medium
+  or full file shows it in the text it carries, the lowered CigScript: the
+  line number is the file's, and the column, the line's text and the caret
+  are the lowered line's. `cigar run` can do it because it reads its
+  program's errors through the map the lowering kept; a program's runtime is
+  cig's, and cig reads no such map from a program yet. Until it does, a
+  compiler has the same map through `prepare::Prepared::as_written`, and the
+  suite reads a compiled program's errors through it, so that nothing else
+  can hide behind the difference.
+- **The hints for a `.cig` file.** `cigar run tidy.cig` says, ahead of the
+  run, what its deeper check would refuse at strength medium (#1).
+  `cigcompile build tidy.cig` checks the script as `cig check` does and says
+  none: a `.cig` script builds as it always did.
+
+Nothing `cigar run` runs is refused by the build, and nothing is built into
+something else: a file that does not check does not build.
 
 ## How a request gets here
 

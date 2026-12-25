@@ -693,7 +693,7 @@ impl Own<'_> {
                 let mut i = inner.clone();
                 i.extend(params.iter().cloned());
                 let mut a = alias.clone();
-                for p in params {
+                for p in params.iter() {
                     a.remove(p);
                 }
                 match body {

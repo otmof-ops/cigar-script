@@ -3440,7 +3440,7 @@ fn arith(op: BinOp, l: &Ty, r: &Ty) -> Ty {
 /// What a function assigns that is not its own parameter or local.
 fn free_assigned(f: &FnDecl) -> HashSet<String> {
     let mut names = assigned(&f.body.stmts);
-    for p in &f.params {
+    for p in f.params.iter() {
         names.remove(p);
     }
     for s in &f.body.stmts {

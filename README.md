@@ -109,7 +109,7 @@ broke.
 | the experience warning | **built** ([#7](https://github.com/otmof-ops/cigar-script/issues/7)). Asked once per project when a file first goes to `strength full`; the answer is kept in the person's state folder |
 | `cigar fmt` and `cigar-lsp` | **built** ([#16](https://github.com/otmof-ops/cigar-script/issues/16)). The formatter is idempotent and runs over the lexer `cigar check` uses; `cigar-lsp` speaks LSP over stdio from the same crates |
 | the VS Code extension and the tree-sitter grammar | **built** ([#16](https://github.com/otmof-ops/cigar-script/issues/16)), in `editors/`; installed from source or a VSIX today, not published to a marketplace yet |
-| compiling a `.cigar` file | **not built.** CigCompile builds CigScript today; CigarScript comes through it later. `cigar run` runs it |
+| compiling a `.cigar` file | **built**, in [CigCompile](https://github.com/otmof-ops/cig-compile): `cigcompile build x.cigar` compiles what `cigar run` runs, and its suite holds every program of this repository's corpus, fixtures and benchmarks to `cigar run`, at every strength and with both back ends. **Not built:** a run-time error's place shown as written ([roadmap](docs/roadmap.md#compiling)) |
 | carton | **not built** ([#15](https://github.com/otmof-ops/cigar-script/issues/15)) |
 | `cig explain E1101` | no page yet: the codes are registered in cig when CigarScript ships; the message says all of it |
 
@@ -245,7 +245,11 @@ reads, lowers and checks a file through the `cigscript` library of the version i
 pins, so what mild accepts is what `cig check` accepts, and `cigar run` runs the
 lowered script with cig's own runtime: its plans, journals and rollback. The lexicon, the
 burn rule and the kernel are there. [CigCompile](https://github.com/otmof-ops/cig-compile)
-compiles CigScript today, and will compile CigarScript later. The design is
+compiles both: `cigcompile build x.cigar` checks the file with this
+repository's checker and compiles the CigScript it lowers to, the text `cigar
+run` runs, on the one way a `.cig` script takes. A compiled program gives the
+output, the errors and the burns `cigar run` gives; what it does not have yet
+is in the [roadmap](docs/roadmap.md#compiling). The design is
 [docs/CIGARSCRIPT-AND-CIGCOMPILE.md](docs/CIGARSCRIPT-AND-CIGCOMPILE.md), and
 the work is in the [issues](https://github.com/otmof-ops/cigar-script/issues).
 

@@ -8,6 +8,34 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Compiling (otmof-ops/cig-script#339, step C1).** `cigcompile build
+  x.cigar` compiles what `cigar run` runs. The file is checked here and
+  lowered to CigScript, and that text goes on as a `.cig` script does, to
+  bytecode and to machine code: there is one way into the compiler, not a
+  second. CigCompile's suite (`tests/cigar_corpus.rs` there) runs every
+  program of `tests/corpus/run`, `tests/corpus/runtime`, `tests/fixtures` and
+  `bench/fixtures` under `cigar run` and compiled, at the strength it
+  declares and a mild one also at medium and full, with each of the
+  compiler's back ends, and holds the two to the same output, errors, exit
+  code and files, and for a burn the same journal and the same files after
+  `cig unburn`. Two things `cigar` says that a compiled program does not are
+  written down in [the roadmap](docs/roadmap.md#compiling): a run-time
+  error's place as written, and the hints for a `.cig` file.
+- **A compiler can show a program's errors as written.**
+  `prepare::Prepared::as_written` reads a program's error output through the
+  map the lowering kept, as `cigar run` does for the program it runs
+  (`run::AsWritten`, which `cigar run` now uses itself). Test:
+  `a_programs_errors_read_as_written_are_what_cigar_run_shows`, over every
+  runtime case.
+- **cig at the commit cig-compile pins.** The `cigscript` dependency moved
+  from tag `v1.25.0` past `v1.26.0` to the commit of cig's main that
+  cig-compile builds on, named by `rev` as it is there, so that a build of
+  cig-compile with `cigarscript` in it holds one cig. The two pins move
+  together, and a release of cig makes both a tag again. Nothing in
+  CigarScript's output changed. Four loops over a function's parameters read
+  them through `.iter()`: cig's main shares the list (`Rc<[String]>`). The CI
+  checkout is that commit; the nightly benchmark measures with cig 1.26.0,
+  the release before it.
 - **cig 1.25.0.** The `cigscript` dependency moved from tag `v1.21.0` to
   `v1.24.0`, and from there to `v1.25.0`. Nothing in CigarScript's source
   or output changed; the CI checkout and the nightly benchmark use the same

@@ -149,6 +149,10 @@ run records are cig's, and an error names the `.cigar` file and its line.
 A **run-time** error shows the line as written, with a caret under the
 statement or expression. The one exception is an error inside a module's
 code, which is reported past the end of the file with the lowered text.
+A program `cigcompile build` made of the file carries the lowered text and
+shows every run-time error there: the line is the file's line, and the
+column, the text and the caret are the lowered line's, until cig's runtime
+reads the lowering's map from a program.
 Every construct is defined by what it lowers to, which is what keeps the
 whole language CigScript underneath.
 
@@ -1193,8 +1197,8 @@ decided: a change is a new ADR that supersedes the old one.
 - Custom journaling adapters for a `burn` (#12) and scripts reading each
   other's results by context (#14): no syntax yet.
 - `cig explain --layers` forwarding to `cigar explain --layers` (cig-script's
-  side of #13), the experience warning (#12, #13), compiling
-  a `.cigar` file, carton (#15) and the language server (#16).
+  side of #13), the experience warning (#12, #13), carton (#15) and the
+  language server (#16).
 - The semantics of each construct by reduction to CigScript's core are
   written here as each construct is built; the lowering is the working
   definition until they are.
