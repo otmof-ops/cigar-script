@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# reverse-complement FILE: each sequence of a FASTA file written backwards with every letter's complement,
+# in capitals, 60 letters a line, under its own header.
+strength full
+
+stick WIDTH: Int = 60
+
+pull table() -> Map<Text> {
+  stick from: List<Text> = "ACGTUMRWSYKVHDBN".chars()
+  stick to: List<Text> = "TGCAAKYWSRMBDHVN".chars()
+  roll complement: Map<Text> = {}
+  for i in 0..from.len() {
+    complement[from[i]] = to[i]
+    complement[from[i].lower()] = to[i]
+  }
+  snuff complement
+}
+
+pull flush_sequence(borrow parts: List<Text>, borrow complement: Map<Text>) {
+  stick letters: List<Text> = parts.join("").chars()
+  roll left: Int = letters.len()
+  while left > 0 {
+    stick width: Int = math.min(left, WIDTH)
+    roll line: List<Text> = []
+    for i in 0..width {
+      left -= 1
+      stick letter: Text = letters[left]
+      line.push(complement.get(letter, letter))
+    }
+    exhale line.join("")
+  }
+}
+
+stick complement: Map<Text> = table()
+stick file: Text = fs.read_text(args[0])
+roll parts: List<Text> = []
+for line in file.lines() {
+  if line.starts_with(">") {
+    flush_sequence(parts, complement)
+    parts = []
+    exhale line
+  } else {
+    parts.push(line)
+  }
+}
+flush_sequence(parts, complement)

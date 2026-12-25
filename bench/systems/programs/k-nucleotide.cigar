@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# k-nucleotide FILE: the sequence named THREE of a FASTA file, in capitals. Every window of 1 and of 2 letters is
+# counted in a hash table and printed, most frequent first; then the count of five given strings, each found by
+# counting every window of its length.
+strength full
+
+pull count_windows(seq: Text, width: Int) -> Map<Int> {
+  roll counts: Map<Int> = {}
+  for i in 0..(seq.len() - width + 1) {
+    counts.inc(seq.slice(i, i + width))
+  }
+  snuff counts
+}
+
+pull print_all(seq: Text, width: Int) {
+  stick counts: Map<Int> = count_windows(seq, width)
+  # two stable sorts: by key, then by count, most first
+  stick found = counts.entries().sort_by(pack(e) => e[0]).sort_by(pack(e) => 0 - e[1])
+  for e in found {
+    exhale "${e[0]} ${e[1]}"
+  }
+  exhale ""
+}
+
+pull print_one(seq: Text, wanted: Text) {
+  stick counts: Map<Int> = count_windows(seq, wanted.len())
+  exhale "${counts.get(wanted, 0)}\t${wanted}"
+}
+
+stick file: Text = fs.read_text(args[0])
+roll parts: List<Text> = []
+roll wanted: Bool = false
+for line in file.lines() {
+  if line.starts_with(">") {
+    wanted = line.starts_with(">THREE")
+  } else if wanted {
+    parts.push(line)
+  }
+}
+stick seq: Text = parts.join("").upper()
+print_all(seq, 1)
+print_all(seq, 2)
+print_one(seq, "GGT")
+print_one(seq, "GGTA")
+print_one(seq, "GGTATT")
+print_one(seq, "GGTATTTTAATT")
+print_one(seq, "GGTATTTTAATTTATAGT")

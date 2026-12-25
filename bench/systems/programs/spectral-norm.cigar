@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# spectral-norm N: the largest singular value of the infinite matrix A(i, j) = 1 / ((i + j)(i + j + 1) / 2 + i + 1),
+# cut to N by N, by ten rounds of the power method. Prints floor(norm * 1e9 + 0.5).
+strength full
+
+pull a(i: Int, j: Int) -> Float {
+  # (i + j)(i + j + 1) is even, so the division is whole and stays an Int
+  snuff 1.0 / float((i + j) * (i + j + 1) / 2 + i + 1)
+}
+
+pull times(n: Int, borrow u: List<Float>, borrow out: List<Float>) {
+  for i in 0..n {
+    roll sum: Float = 0.0
+    for j in 0..n {
+      sum += a(i, j) * u[j]
+    }
+    out[i] = sum
+  }
+}
+
+pull times_transposed(n: Int, borrow u: List<Float>, borrow out: List<Float>) {
+  for i in 0..n {
+    roll sum: Float = 0.0
+    for j in 0..n {
+      sum += a(j, i) * u[j]
+    }
+    out[i] = sum
+  }
+}
+
+stick n: Int = int(args.get(0, "100"))
+roll u: List<Float> = []
+roll v: List<Float> = []
+roll t: List<Float> = []
+for i in 0..n {
+  u.push(1.0)
+  v.push(0.0)
+  t.push(0.0)
+}
+for round in 0..10 {
+  times(n, u, t)
+  times_transposed(n, t, v)
+  times(n, v, t)
+  times_transposed(n, t, u)
+}
+roll vbv: Float = 0.0
+roll vv: Float = 0.0
+for i in 0..n {
+  vbv += u[i] * v[i]
+  vv += v[i] * v[i]
+}
+exhale math.floor(math.sqrt(vbv / vv) * 1000000000.0 + 0.5)

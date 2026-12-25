@@ -1,0 +1,292 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# json FILE: read a JSON file into a tree and write the tree back, with no spaces. The parser and the writer
+# are this program's own (`json-lib.cigar` is the same job done by the standard library). An object keeps its
+# members in the order read. Numbers are whole (the input has no fractions; one is an error here).
+#
+# Not sayable yet: a character from its number. `\uXXXX` is read through a table of the 32 characters below
+# U+0020, the only ones a JSON writer has to escape that way; any other `\uXXXX` coughs.
+strength full
+
+enum Json {
+  Nothing
+  Truth(Bool)
+  Number(Int)
+  Words(Text)
+  Items(List<Json>)
+  Object(List<Member>)
+}
+
+record Member { key: Text, value: Json }
+
+# The text being read, a letter an item, and where the reader is.
+record Reader { letters: List<Text>, at: Int }
+
+stick HEX: Text = "0123456789abcdef"
+stick CONTROLS: List<Text> = [
+  "\u{0}", "\u{1}", "\u{2}", "\u{3}", "\u{4}", "\u{5}", "\u{6}", "\u{7}",
+  "\u{8}", "\u{9}", "\u{a}", "\u{b}", "\u{c}", "\u{d}", "\u{e}", "\u{f}",
+  "\u{10}", "\u{11}", "\u{12}", "\u{13}", "\u{14}", "\u{15}", "\u{16}", "\u{17}",
+  "\u{18}", "\u{19}", "\u{1a}", "\u{1b}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{1f}"
+]
+
+# what the writer puts for a character it must escape, and what the reader takes a `\uXXXX` for
+pull escapes() -> Map<Text> {
+  roll out: Map<Text> = {}
+  for i in 0..32 {
+    stick low: Int = i % 16
+    out[CONTROLS[i]] = "\\u00" + HEX[(i - low) / 16] + HEX[low]
+  }
+  out["\""] = "\\\""
+  out["\\"] = "\\\\"
+  out["\n"] = "\\n"
+  out["\r"] = "\\r"
+  out["\t"] = "\\t"
+  out["\u{8}"] = "\\b"
+  out["\u{c}"] = "\\f"
+  snuff out
+}
+
+pull unescapes() -> Map<Text> {
+  roll out: Map<Text> = {}
+  for i in 0..32 {
+    stick low: Int = i % 16
+    out["00" + HEX[(i - low) / 16] + HEX[low]] = CONTROLS[i]
+  }
+  snuff out
+}
+
+stick ESCAPES: Map<Text> = escapes()
+stick UNESCAPES: Map<Text> = unescapes()
+stick SHORT: Map<Text> = {n: "\n", t: "\t", r: "\r", b: "\u{8}", f: "\u{c}", "\"": "\"", "\\": "\\", "/": "/"}
+
+pull skip_space(borrow r: Reader) {
+  stick len: Int = r.letters.len()
+  while r.at < len {
+    stick c: Text = r.letters[r.at]
+    if c != " " and c != "\n" and c != "\t" and c != "\r" {
+      break
+    }
+    r.at += 1
+  }
+}
+
+pull parse_text(borrow r: Reader) -> Text {
+  stick len: Int = r.letters.len()
+  roll parts: List<Text> = []
+  r.at += 1
+  while true {
+    stick start: Int = r.at
+    while r.at < len and r.letters[r.at] != "\"" and r.letters[r.at] != "\\" {
+      r.at += 1
+    }
+    if r.at >= len {
+      cough "json: the text ends inside a string at ${r.at}"
+    }
+    parts.push(r.letters.slice(start, r.at).join(""))
+    r.at += 1
+    if r.letters[r.at - 1] == "\"" {
+      snuff parts.join("")
+    }
+    if r.at >= len {
+      cough "json: the text ends inside an escape at ${r.at}"
+    }
+    stick c: Text = r.letters[r.at]
+    r.at += 1
+    if c == "u" {
+      stick code: Text = r.letters.slice(r.at, r.at + 4).join("").lower()
+      r.at += 4
+      stick letter: Text? = UNESCAPES.get(code)
+      if letter == null {
+        cough "json: \\u${code} at ${r.at - 6} is not one of the characters below U+0020"
+      }
+      parts.push(letter)
+    } else {
+      stick letter: Text? = SHORT.get(c)
+      if letter == null {
+        cough "json: an escape JSON does not have at ${r.at - 1}"
+      }
+      parts.push(letter)
+    }
+  }
+}
+
+pull parse_list(borrow r: Reader) -> Json {
+  roll items: List<Json> = []
+  r.at += 1
+  skip_space(r)
+  if r.at < r.letters.len() and r.letters[r.at] == "]" {
+    r.at += 1
+    snuff Json.Items(items)
+  }
+  while true {
+    items.push(parse_value(r))
+    skip_space(r)
+    if r.at >= r.letters.len() {
+      cough "json: the text ends inside a list at ${r.at}"
+    }
+    stick c: Text = r.letters[r.at]
+    r.at += 1
+    if c == "]" {
+      snuff Json.Items(items)
+    }
+    if c != "," {
+      cough "json: expected `,` or `]` at ${r.at - 1}"
+    }
+  }
+}
+
+pull parse_object(borrow r: Reader) -> Json {
+  roll members: List<Member> = []
+  r.at += 1
+  skip_space(r)
+  if r.at < r.letters.len() and r.letters[r.at] == "}" {
+    r.at += 1
+    snuff Json.Object(members)
+  }
+  while true {
+    skip_space(r)
+    if r.at >= r.letters.len() or r.letters[r.at] != "\"" {
+      cough "json: expected a key at ${r.at}"
+    }
+    stick key: Text = parse_text(r)
+    skip_space(r)
+    if r.at >= r.letters.len() or r.letters[r.at] != ":" {
+      cough "json: expected `:` at ${r.at}"
+    }
+    r.at += 1
+    members.push(Member { key: key, value: parse_value(r) })
+    skip_space(r)
+    if r.at >= r.letters.len() {
+      cough "json: the text ends inside an object at ${r.at}"
+    }
+    stick c: Text = r.letters[r.at]
+    r.at += 1
+    if c == "}" {
+      snuff Json.Object(members)
+    }
+    if c != "," {
+      cough "json: expected `,` or `}` at ${r.at - 1}"
+    }
+  }
+}
+
+pull starts(borrow r: Reader, word: Text) -> Bool {
+  snuff r.letters.slice(r.at, r.at + word.len()).join("") == word
+}
+
+pull parse_value(borrow r: Reader) -> Json {
+  skip_space(r)
+  stick len: Int = r.letters.len()
+  if r.at >= len {
+    cough "json: the text ends where a value should be at ${r.at}"
+  }
+  stick c: Text = r.letters[r.at]
+  if c == "{" {
+    snuff parse_object(r)
+  }
+  if c == "[" {
+    snuff parse_list(r)
+  }
+  if c == "\"" {
+    snuff Json.Words(parse_text(r))
+  }
+  if c == "t" and starts(r, "true") {
+    r.at += 4
+    snuff Json.Truth(true)
+  }
+  if c == "f" and starts(r, "false") {
+    r.at += 5
+    snuff Json.Truth(false)
+  }
+  if c == "n" and starts(r, "null") {
+    r.at += 4
+    snuff Json.Nothing
+  }
+  roll negative: Bool = false
+  if c == "-" {
+    negative = true
+    r.at += 1
+  }
+  stick start: Int = r.at
+  roll number: Int = 0
+  while r.at < len and r.letters[r.at] >= "0" and r.letters[r.at] <= "9" {
+    number = number * 10 + r.letters[r.at].to_int()
+    r.at += 1
+  }
+  if r.at == start {
+    cough "json: not a value at ${r.at}"
+  }
+  if r.at < len and (r.letters[r.at] == "." or r.letters[r.at] == "e" or r.letters[r.at] == "E") {
+    cough "json: a number that is not whole at ${r.at}"
+  }
+  if negative {
+    snuff Json.Number(0 - number)
+  }
+  snuff Json.Number(number)
+}
+
+pull write_text(borrow out: List<Text>, t: Text) {
+  out.push("\"")
+  stick letters: List<Text> = t.chars()
+  roll start: Int = 0
+  for i in 0..letters.len() {
+    stick c: Text = letters[i]
+    if c != "\"" and c != "\\" and c >= " " {
+      continue
+    }
+    out.push(letters.slice(start, i).join(""))
+    start = i + 1
+    out.push(ESCAPES[c])
+  }
+  out.push(letters.slice(start, letters.len()).join(""))
+  out.push("\"")
+}
+
+pull write_value(borrow out: List<Text>, borrow v: Json) {
+  match v {
+    Nothing => out.push("null")
+    Truth(truth) => {
+      if truth {
+        out.push("true")
+      } else {
+        out.push("false")
+      }
+    }
+    Number(number) => out.push(str(number))
+    Words(words) => write_text(out, words)
+    Items(items) => {
+      out.push("[")
+      for i in 0..items.len() {
+        if i > 0 {
+          out.push(",")
+        }
+        write_value(out, items[i])
+      }
+      out.push("]")
+    }
+    Object(members) => {
+      out.push("{")
+      for i in 0..members.len() {
+        if i > 0 {
+          out.push(",")
+        }
+        write_text(out, members[i].key)
+        out.push(":")
+        write_value(out, members[i].value)
+      }
+      out.push("}")
+    }
+  }
+}
+
+stick file: Text = fs.read_text(args[0])
+roll reader: Reader = Reader { letters: file.chars(), at: 0 }
+stick root: Json = parse_value(reader)
+skip_space(reader)
+if reader.at != reader.letters.len() {
+  cough "json: more after the value at ${reader.at}"
+}
+roll out: List<Text> = []
+write_value(out, root)
+exhale out.join("")

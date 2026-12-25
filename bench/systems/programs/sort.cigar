@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# sort N: N generated whole numbers, sorted by the language's own sort.
+# Prints the smallest, the middle one, the largest, and the sum of every thousandth.
+strength full
+
+stick n: Int = int(args.get(0, "1000"))
+roll xs: List<Int> = []
+roll x: Int = 42
+for i in 0..n {
+  x = (x * 1103515245 + 12345) % 2147483648
+  xs.push(x)
+}
+stick sorted: List<Int> = xs.sort()
+roll sum: Int = 0
+roll i: Int = 0
+while i < n {
+  sum += sorted[i]
+  i += 1000
+}
+exhale sorted[0]
+exhale sorted[math.floor(n / 2)]
+exhale sorted[n - 1]
+exhale sum

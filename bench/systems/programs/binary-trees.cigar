@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# binary-trees N: build and count complete binary trees, one node an allocation: a stretch tree of depth N + 1,
+# one tree of depth N kept to the end, and for each depth 4, 6, ... N, 2^(N - depth + 4) trees built and let go.
+strength full
+
+record Node { left: Node?, right: Node? }
+
+pull build(depth: Int) -> Node {
+  if depth == 0 {
+    snuff Node { left: null, right: null }
+  }
+  snuff Node { left: build(depth - 1), right: build(depth - 1) }
+}
+
+pull count(borrow node: Node) -> Int {
+  match node.left {
+    null => snuff 1
+    left => {
+      match node.right {
+        null => snuff 1
+        right => snuff 1 + count(left) + count(right)
+      }
+    }
+  }
+}
+
+stick n: Int = int(args.get(0, "6"))
+stick max: Int = math.max(n, 6)
+stick stretch: Node = build(max + 1)
+exhale "stretch tree of depth ${max + 1}\t check: ${count(stretch)}"
+stick kept: Node = build(max)
+roll depth: Int = 4
+while depth <= max {
+  roll trees: Int = 1
+  for i in 0..(max - depth + 4) {
+    trees *= 2
+  }
+  roll check: Int = 0
+  for i in 0..trees {
+    stick tree: Node = build(depth)
+    check += count(tree)
+  }
+  exhale "${trees}\t trees of depth ${depth}\t check: ${check}"
+  depth += 2
+}
+exhale "long lived tree of depth ${max}\t check: ${count(kept)}"

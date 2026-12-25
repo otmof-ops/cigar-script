@@ -1,0 +1,156 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# regex-redux FILE: a FASTA file with its headers and line ends taken out, searched for nine patterns and then
+# rewritten by five. The matcher is this program's own, for the patterns the benchmark uses: alternatives of
+# letters and sets of letters, a set repeated with `*`. Leftmost match, first alternative, longest repeat.
+strength full
+
+# One place of a pattern: the letters it takes (or, negated, the letters it refuses), once or any number of times.
+record Atom { letters: Text, negated: Bool, star: Bool }
+
+pull compile(source: Text) -> List<List<Atom>> {
+  stick src: List<Text> = source.chars()
+  roll alts: List<List<Atom>> = []
+  roll alt: List<Atom> = []
+  roll i: Int = 0
+  while i < src.len() {
+    stick c: Text = src[i]
+    if c == "|" {
+      alts.push(alt)
+      alt = []
+    } else if c == "*" {
+      alt[alt.len() - 1].star = true
+    } else if c == "[" {
+      roll negated: Bool = false
+      roll letters: Text = ""
+      i += 1
+      if src[i] == "^" {
+        negated = true
+        i += 1
+      }
+      while src[i] != "]" {
+        letters = letters + src[i]
+        i += 1
+      }
+      alt.push(Atom { letters: letters, negated: negated, star: false })
+    } else {
+      if c == "\\" {
+        i += 1
+      }
+      alt.push(Atom { letters: src[i], negated: false, star: false })
+    }
+    i += 1
+  }
+  alts.push(alt)
+  snuff alts
+}
+
+pull takes(borrow atom: Atom, letter: Text) -> Bool {
+  snuff atom.letters.contains(letter) != atom.negated
+}
+
+# where a match of alt's atoms from `at` on ends, starting at text[from]; -1 when there is none
+pull match_here(borrow alt: List<Atom>, at: Int, borrow text: List<Text>, from: Int) -> Int {
+  if at == alt.len() {
+    snuff from
+  }
+  stick atom = alt[at]
+  stick len: Int = text.len()
+  if atom.star {
+    roll end: Int = from
+    while end < len and takes(atom, text[end]) {
+      end += 1
+    }
+    while end >= from {
+      stick rest: Int = match_here(alt, at + 1, text, end)
+      if rest >= 0 {
+        snuff rest
+      }
+      end -= 1
+    }
+    snuff -1
+  }
+  if from < len and takes(atom, text[from]) {
+    snuff match_here(alt, at + 1, text, from + 1)
+  }
+  snuff -1
+}
+
+pull match_at(borrow pattern: List<List<Atom>>, borrow text: List<Text>, from: Int) -> Int {
+  for alt in pattern {
+    stick end: Int = match_here(alt, 0, text, from)
+    if end > from {
+      snuff end
+    }
+  }
+  snuff -1
+}
+
+pull count_matches(source: Text, borrow text: List<Text>) -> Int {
+  stick pattern: List<List<Atom>> = compile(source)
+  stick len: Int = text.len()
+  roll count: Int = 0
+  roll at: Int = 0
+  while at < len {
+    stick end: Int = match_at(pattern, text, at)
+    if end < 0 {
+      at += 1
+    } else {
+      count += 1
+      at = end
+    }
+  }
+  snuff count
+}
+
+pull replace_all(source: Text, with: Text, borrow text: List<Text>) -> List<Text> {
+  stick pattern: List<List<Atom>> = compile(source)
+  stick len: Int = text.len()
+  roll out: List<Text> = []
+  roll at: Int = 0
+  roll kept: Int = 0
+  while at < len {
+    stick end: Int = match_at(pattern, text, at)
+    if end < 0 {
+      at += 1
+    } else {
+      out.extend(text.slice(kept, at))
+      out.push(with)
+      at = end
+      kept = end
+    }
+  }
+  out.extend(text.slice(kept, len))
+  # the next pattern reads letters, so the pieces put in go back to letters
+  snuff out.join("").chars()
+}
+
+stick VARIANTS: List<Text> = [
+  "agggtaaa|tttaccct", "[cgt]gggtaaa|tttaccc[acg]", "a[act]ggtaaa|tttacc[agt]t",
+  "ag[act]gtaaa|tttac[agt]ct", "agg[act]taaa|ttta[agt]cct", "aggg[acg]aaa|ttt[cgt]ccct",
+  "agggt[cgt]aa|tt[acg]accct", "agggta[cgt]a|t[acg]taccct", "agggtaa[cgt]|[acg]ttaccct"
+]
+stick REWRITES: List<List<Text>> = [
+  ["tHa[Nt]", "<4>"], ["aND|caN|Ha[DS]|WaS", "<3>"], ["a[NSt]|BY", "<2>"],
+  ["<[^>]*>", "|"], ["\\|[^|][^|]*\\|", "-"]
+]
+
+stick file: Text = fs.read_text(args[0])
+roll parts: List<Text> = []
+for line in file.lines() {
+  if not line.starts_with(">") {
+    parts.push(line)
+  }
+}
+roll text: List<Text> = parts.join("").chars()
+stick cleaned: Int = text.len()
+for variant in VARIANTS {
+  exhale "${variant} ${count_matches(variant, text)}"
+}
+for rewrite in REWRITES {
+  text = replace_all(rewrite[0], rewrite[1], text)
+}
+exhale ""
+exhale file.len()
+exhale cleaned
+exhale text.len()

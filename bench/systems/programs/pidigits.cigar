@@ -1,0 +1,204 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# pidigits N: the first N digits of pi by the unbounded spigot, ten a line. The whole numbers are this
+# program's own: limbs of nine decimal digits, lowest first, in a list. The state is three of them:
+# n (the numerator), d (the denominator) and b, which stands for accumulator + 3n so that nothing is ever
+# negative. A digit q = b / d is safe when (b mod d) + n < d.
+strength full
+
+stick BASE: Int = 1000000000
+
+record Division { quotient: Int, rest: List<Int> }
+
+# a = a * m, m a small number above zero
+pull scale(borrow a: List<Int>, m: Int) {
+  roll carry: Int = 0
+  for i in 0..a.len() {
+    stick v: Int = a[i] * m + carry
+    stick low: Int = v % BASE
+    a[i] = low
+    carry = (v - low) / BASE
+  }
+  if carry > 0 {
+    a.push(carry)
+  }
+}
+
+# a * m as a new number
+pull scaled(borrow a: List<Int>, m: Int) -> List<Int> {
+  roll out: List<Int> = []
+  if m == 0 {
+    snuff out
+  }
+  roll carry: Int = 0
+  for i in 0..a.len() {
+    stick v: Int = a[i] * m + carry
+    stick low: Int = v % BASE
+    out.push(low)
+    carry = (v - low) / BASE
+  }
+  if carry > 0 {
+    out.push(carry)
+  }
+  snuff out
+}
+
+# a = a * m + c * k, m and k small numbers
+pull scale_add(borrow a: List<Int>, m: Int, borrow c: List<Int>, k: Int) {
+  roll carry: Int = 0
+  stick alen: Int = a.len()
+  stick clen: Int = c.len()
+  for i in 0..math.max(alen, clen) {
+    roll v: Int = carry
+    if i < alen {
+      v += a[i] * m
+    }
+    if i < clen {
+      v += c[i] * k
+    }
+    stick low: Int = v % BASE
+    if i < alen {
+      a[i] = low
+    } else {
+      a.push(low)
+    }
+    carry = (v - low) / BASE
+  }
+  if carry > 0 {
+    a.push(carry)
+  }
+  while a.len() > 0 and a[a.len() - 1] == 0 {
+    _ = a.pop()
+  }
+}
+
+pull compare(borrow a: List<Int>, borrow b: List<Int>) -> Int {
+  if a.len() != b.len() {
+    if a.len() < b.len() {
+      snuff -1
+    }
+    snuff 1
+  }
+  roll i: Int = a.len()
+  while i > 0 {
+    if a[i - 1] != b[i - 1] {
+      if a[i - 1] < b[i - 1] {
+        snuff -1
+      }
+      snuff 1
+    }
+    i -= 1
+  }
+  snuff 0
+}
+
+# a - b * q, for a >= b * q
+pull take(borrow a: List<Int>, borrow b: List<Int>, q: Int) -> List<Int> {
+  roll out: List<Int> = []
+  roll borrowed: Int = 0
+  stick blen: Int = b.len()
+  for i in 0..a.len() {
+    roll v: Int = a[i] - borrowed
+    if i < blen {
+      v -= b[i] * q
+    }
+    borrowed = 0
+    if v < 0 {
+      stick short: Int = BASE - 1 - v
+      borrowed = (short - short % BASE) / BASE
+      v += borrowed * BASE
+    }
+    out.push(v)
+  }
+  while out.len() > 0 and out[out.len() - 1] == 0 {
+    _ = out.pop()
+  }
+  snuff out
+}
+
+# a + b
+pull sum(borrow a: List<Int>, borrow b: List<Int>) -> List<Int> {
+  roll out: List<Int> = []
+  roll carry: Int = 0
+  stick alen: Int = a.len()
+  stick blen: Int = b.len()
+  for i in 0..math.max(alen, blen) {
+    roll v: Int = carry
+    if i < alen {
+      v += a[i]
+    }
+    if i < blen {
+      v += b[i]
+    }
+    stick low: Int = v % BASE
+    out.push(low)
+    carry = (v - low) / BASE
+  }
+  if carry > 0 {
+    out.push(carry)
+  }
+  snuff out
+}
+
+# the top of a as a floating-point number, scaled as if it had `len` limbs
+pull top(borrow a: List<Int>, len: Int) -> Float {
+  roll value: Float = 0.0
+  roll i: Int = len
+  while i > 0 and i + 3 > len {
+    roll limb: Float = 0.0
+    if i <= a.len() {
+      limb = float(a[i - 1])
+    }
+    value = value * 1000000000.0 + limb
+    i -= 1
+  }
+  snuff value
+}
+
+# a / b and a mod b, for a quotient that fits a small number
+pull divide(borrow a: List<Int>, borrow b: List<Int>) -> Division {
+  if compare(a, b) < 0 {
+    snuff Division { quotient: 0, rest: a.copy() }
+  }
+  roll q: Int = int(top(a, a.len()) / top(b, a.len()))
+  # the guess is within one of the answer: step it down until b * q fits under a, then up while it can
+  while compare(scaled(b, q), a) > 0 {
+    q -= 1
+  }
+  roll rest: List<Int> = take(a, b, q)
+  while compare(rest, b) >= 0 {
+    rest = take(rest, b, 1)
+    q += 1
+  }
+  snuff Division { quotient: q, rest: rest }
+}
+
+stick n: Int = int(args.get(0, "30"))
+roll num: List<Int> = [1]
+roll den: List<Int> = [1]
+roll b: List<Int> = [3]
+roll printed: Int = 0
+roll k: Int = 0
+roll line: Text = ""
+while printed < n {
+  k += 1
+  stick k2: Int = 2 * k + 1
+  scale_add(b, k2, num, k - 1)
+  scale(den, k2)
+  scale(num, k)
+  stick d: Division = divide(b, den)
+  if compare(sum(d.rest, num), den) >= 0 {
+    continue
+  }
+  line = line + str(d.quotient)
+  printed += 1
+  if printed % 10 == 0 {
+    exhale "${line}\t:${printed}"
+    line = ""
+  }
+  b = scaled(d.rest, 10)
+  scale(num, 10)
+}
+if printed % 10 != 0 {
+  exhale "${line.pad_right(10)}\t:${printed}"
+}

@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# regex-redux-lib FILE: the same counts and rewrites with the standard library's `text` functions.
+# What a CigarScript program would do; not the same algorithm as the other sides' own matchers, and kept
+# apart from them in every table for that reason: the matcher here is the runtime's compiled code.
+strength full
+
+stick VARIANTS: List<Text> = [
+  "agggtaaa|tttaccct", "[cgt]gggtaaa|tttaccc[acg]", "a[act]ggtaaa|tttacc[agt]t",
+  "ag[act]gtaaa|tttac[agt]ct", "agg[act]taaa|ttta[agt]cct", "aggg[acg]aaa|ttt[cgt]ccct",
+  "agggt[cgt]aa|tt[acg]accct", "agggta[cgt]a|t[acg]taccct", "agggtaa[cgt]|[acg]ttaccct"
+]
+stick REWRITES: List<List<Text>> = [
+  ["tHa[Nt]", "<4>"], ["aND|caN|Ha[DS]|WaS", "<3>"], ["a[NSt]|BY", "<2>"],
+  ["<[^>]*>", "|"], ["\\|[^|][^|]*\\|", "-"]
+]
+
+stick file: Text = fs.read_text(args[0])
+roll seq: Text = text.replace(file, ">[^\n]*\n|\n", "")
+stick cleaned: Int = seq.len()
+for variant in VARIANTS {
+  exhale "${variant} ${text.find_all(seq, variant).len()}"
+}
+for rewrite in REWRITES {
+  seq = text.replace(seq, rewrite[0], rewrite[1])
+}
+exhale ""
+exhale file.len()
+exhale cleaned
+exhale seq.len()

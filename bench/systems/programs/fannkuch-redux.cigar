@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# fannkuch-redux N: every permutation of 1..N in the benchmark's order, each flipped until 1 leads.
+# Prints the checksum (flips added for even-numbered permutations, taken off for odd) and the most flips.
+strength full
+
+pull fannkuch(n: Int) -> List<Int> {
+  roll perm: List<Int> = []
+  roll work: List<Int> = []
+  roll count: List<Int> = []
+  for i in 0..n {
+    perm.push(i)
+    work.push(0)
+    count.push(0)
+  }
+  roll r: Int = n
+  roll checksum: Int = 0
+  roll most: Int = 0
+  roll index: Int = 0
+  while true {
+    while r != 1 {
+      count[r - 1] = r
+      r -= 1
+    }
+    for i in 0..n {
+      work[i] = perm[i]
+    }
+    roll flips: Int = 0
+    roll k: Int = work[0]
+    while k != 0 {
+      roll lo: Int = 0
+      roll hi: Int = k
+      while lo < hi {
+        stick t: Int = work[lo]
+        work[lo] = work[hi]
+        work[hi] = t
+        lo += 1
+        hi -= 1
+      }
+      flips += 1
+      k = work[0]
+    }
+    if flips > most {
+      most = flips
+    }
+    if index % 2 == 0 {
+      checksum += flips
+    } else {
+      checksum -= flips
+    }
+    index += 1
+    while true {
+      if r == n {
+        snuff [checksum, most]
+      }
+      stick first: Int = perm[0]
+      for i in 0..r {
+        perm[i] = perm[i + 1]
+      }
+      perm[r] = first
+      count[r] -= 1
+      if count[r] > 0 {
+        break
+      }
+      r += 1
+    }
+  }
+}
+
+stick n: Int = int(args.get(0, "7"))
+stick result: List<Int> = fannkuch(n)
+exhale result[0]
+exhale "Pfannkuchen(${n}) = ${result[1]}"

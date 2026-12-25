@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# tail N: N equal small requests. Each builds a list of 32 texts, reads them back into a checksum, writes one
+# line of answer and lets the list go. The harness times the gap between one answer and the next.
+strength full
+
+stick ITEMS: Int = 32
+stick n: Int = int(args.get(0, "1000"))
+roll check: Int = 0
+for i in 0..n {
+  roll items: List<Text> = []
+  for j in 0..ITEMS {
+    items.push("item-${i * 31 + j}")
+  }
+  for j in 0..ITEMS {
+    check = (check * 31 + items[j].len() + (i * 31 + j) % 97) % 1000000007
+  }
+  exhale "${i} ${check}"
+}
