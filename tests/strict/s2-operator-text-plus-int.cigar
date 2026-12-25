@@ -1,0 +1,4 @@
+strength medium
+stick t: Text = "a"
+stick n: Int = 2
+exhale t + n

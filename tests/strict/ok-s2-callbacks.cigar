@@ -1,0 +1,5 @@
+strength medium
+pull dbl(n: Int) -> Int { snuff n * 2 }
+pull show(v: Any) -> Text { snuff "v" }
+stick xs: List<Int> = [1, 2]
+exhale xs.map(dbl), xs.map(show), xs.filter(pack(n) => n > 1), xs.map(pack(n) => n + 1)

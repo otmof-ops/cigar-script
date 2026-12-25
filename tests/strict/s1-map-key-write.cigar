@@ -1,0 +1,5 @@
+strength medium
+roll m: Map<Int> = {}
+m["k"] = "x"
+stick n: Int = m["k"]
+exhale n + 1

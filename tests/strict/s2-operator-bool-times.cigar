@@ -1,0 +1,4 @@
+strength medium
+stick t: Bool = true
+stick n: Int = 2
+exhale t * n

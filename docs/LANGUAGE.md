@@ -732,6 +732,20 @@ type system are written; each rule has programs in `tests/corpus` and
   `ListView` are `E1215`, and a `ListView` does not fit a `List`. A value of
   type `List<Any>` still fits a `List<Int>` place; it is checked there when
   the program runs.
+  - **What goes in is what it holds.** `xs.push(v)`, `xs.insert(i, v)`,
+    `m.set(k, v)`, `xs[i] = v`, `m[k] = v` and `m.k = v` take a value of the
+    container's own element type: a text into a `List<Int>` is `E1201`, and
+    so is a `List<Int>` into a `List<List<Any>>`. The type the receiver fixed
+    is not widened by an argument.
+  - **A new value is wider one layer at a time.** A list written out is new,
+    and each list written out inside it is new, so `[[1], [2]]` is a
+    `List<List<Any>>`. A name inside it is not: `[a]` holds the old `a`, and is
+    a `List<List<Any>>` only when `a` is a `List<Any>`. `copy` makes the outer
+    list new and shares what it holds, so it widens one layer.
+  - **A `roll` with no written type** that is first a `[1]` and is then given
+    a text is a `List<Any>` from its declaration (as an `Int` later set to a
+    text is `Any`), at every strength: write `roll xs: List<Int> = [1]` to
+    have it held.
 - **`stick` is deeply immutable (#22, D2).** A `stick` binding does not
   change, and neither does anything reached through its name: no field write
   (`p.x = 2`), no element write (`xs[0] = 1`), and no mutating method
@@ -746,6 +760,17 @@ type system are written; each rule has programs in `tests/corpus` and
   `(B) -> S` when `B` fits `A` and `R` fits `S`. `(Int) -> Int` is not a
   `(Any) -> Int` (it would be handed a text), and `Any` is not a stand-in
   for a type in a parameter; `(Any) -> Int` fits `(Int) -> Int`.
+  A `pack` written where a function type is wanted takes the types of the
+  parameters it leaves untyped from there (`apply(pack(n) => n - 1)` reads
+  `n` as the `Text` that `apply` will hand it), and a generic function named
+  as a value is the function for the types wanted (`id` as an
+  `(Int) -> Int`).
+- **An operator takes what cig's takes.** `+` adds two numbers or joins two
+  texts or two lists; `-`, `/` and `%` take two numbers; `*` multiplies two
+  numbers or repeats a text an `Int` of times; `<`, `<=`, `>` and `>=` order
+  two numbers or two texts; `-x` negates a number. Any other pair of built-in
+  types is `E1201` (it would stop the program with cig's `E403`): a text and
+  a number go together as `"total: ${n}"`. A record's operator is its `impl`.
 - **A `T?` is not a `T`.** A method call, field, index or arithmetic on a
   `T?` is `E1209` unless the checker has narrowed it on that path:
   `if x != null { ... }`, `if x == null { snuff ... }` and the rest of the
@@ -790,9 +815,9 @@ type system are written; each rule has programs in `tests/corpus` and
   later assigned another type is the wider type from the line that declares
   it, since a function or a loop's next turn may read it after the
   assignment: an `Int` later set to `null` is an `Int?`, checked as one, and
-  an `Int` later set to a text is `Any` at medium (checked when the program
-  runs) and `E1201` at full, where a name holds one type unless `Any` is
-  written. An unannotated parameter is `Any`,
+  an `Int` later set to a text is `Any`, checked when the program runs
+  (turning the strength up never makes it an error: a written type is what
+  is held to). An unannotated parameter is `Any`,
   and an unannotated result is `Any` to callers: **signatures are the
   boundary.**
 - **`Result` and `?`.** `Result<T, E>` is built in: an enum with the

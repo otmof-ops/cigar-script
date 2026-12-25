@@ -1,0 +1,10 @@
+strength medium
+roll xs = [1]
+xs.push("a")
+roll m = {a: 1}
+m.b = "x"
+roll g = [[1]]
+g[0].push("y")
+roll ys = [1]
+ys[0] = 2.5
+exhale xs, m, g, ys

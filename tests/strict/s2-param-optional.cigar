@@ -1,0 +1,4 @@
+strength medium
+pull size(t: Text) -> Int { snuff t.len() }
+stick f: (Text?) -> Int = size
+exhale f(null)

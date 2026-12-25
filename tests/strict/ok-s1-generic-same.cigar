@@ -1,0 +1,7 @@
+strength medium
+pull put<T>(xs: List<T>, v: T) { xs.push(v) }
+pull id<T>(x: T) -> T { snuff x }
+roll a: List<Int> = [1]
+put(a, 2)
+roll b: List<Int> = id(a)
+exhale b

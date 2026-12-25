@@ -1,0 +1,7 @@
+strength medium
+roll a: List<List<Int>> = [[1]]
+stick v: ListView<List<Any>> = a
+roll inner: List<Any> = v[0]
+inner.push("x")
+stick n: Int = a[0][1]
+exhale n + 1

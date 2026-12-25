@@ -1,0 +1,5 @@
+strength medium
+pull one() -> Int { snuff 1 }
+stick f: () -> Float = one
+stick g: () -> Int? = one
+exhale f(), g() ?? 0

@@ -1,0 +1,6 @@
+strength medium
+pull put<T>(xs: List<T>, v: T) { xs.push(v) }
+roll a: List<Int> = [1]
+put(a, "x")
+stick n: Int = a[1]
+exhale n + 1
