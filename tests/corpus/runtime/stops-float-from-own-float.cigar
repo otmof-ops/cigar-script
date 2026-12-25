@@ -1,0 +1,5 @@
+strength medium
+# Float from own float: the value is not what the type says, and it stops where it meets the type.
+pull g() -> Float { snuff float("1.5") }
+stick float = pack(x) => "f"
+exhale type_of(g())

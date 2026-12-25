@@ -1,0 +1,8 @@
+strength medium
+# An index that gives what is not: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record V { x: Int }
+impl Index for V { pull index(self, i: Int) -> Int { snuff loose("x") } }
+stick v = V { x: 1 }
+stick n: Int = v[0]
+exhale type_of(n)

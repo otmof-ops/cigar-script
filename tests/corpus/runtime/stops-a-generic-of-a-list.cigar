@@ -1,0 +1,7 @@
+strength medium
+# A generic of a list: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull first<T>(xs: List<T>) -> T { snuff xs[0] }
+stick v = loose(["a"])
+stick n: Int = first(v)
+exhale type_of(n)

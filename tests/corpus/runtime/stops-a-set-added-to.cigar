@@ -1,0 +1,7 @@
+strength medium
+# A set, added to: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll s: Set<Int> = Set.new()
+s.add(loose("text"))
+for x in s { stick n: Int = x
+exhale type_of(n) }

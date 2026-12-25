@@ -8,7 +8,8 @@
 //! the order it was made, so an outer wrapper opens first; a *closing* one
 //! goes in the reverse order, so the inner wrapper closes first. At one
 //! point, closings come before openings, and both before a replacement that
-//! starts there.
+//! starts there. A wrapper that is known only when what it wraps is lowered
+//! reserves its place in the order first.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -92,6 +93,29 @@ impl Edits {
     /// Close a wrapper at `at`.
     pub fn close(&mut self, at: usize, text: impl Into<String>) -> usize {
         self.push(at, at, text.into(), Kind::Close)
+    }
+
+    /// The place in the order for a wrapper around what is lowered next,
+    /// which may turn out not to be needed.
+    pub fn reserve(&mut self) -> usize {
+        self.seq += 2;
+        self.seq - 1
+    }
+
+    /// Open a wrapper at `start` and close it at `end`, in a reserved place.
+    pub fn wrap(&mut self, place: usize, start: usize, open: &str, end: usize, close: &str) {
+        for (seq, at, text, kind) in [
+            (place, start, open, Kind::Open),
+            (place + 1, end, close, Kind::Close),
+        ] {
+            self.list.push(Edit {
+                start: at,
+                end: at,
+                text: text.to_string(),
+                kind,
+                seq,
+            });
+        }
     }
 
     /// Two replacements may not overlap; say which do, if any.

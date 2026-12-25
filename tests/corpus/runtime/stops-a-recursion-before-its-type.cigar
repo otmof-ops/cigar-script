@@ -1,0 +1,6 @@
+strength medium
+# A recursion before its type: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull f(n: Int) -> Int { if n == 0 { snuff loose("x") }
+snuff f(n - 1) }
+exhale type_of(f(2))

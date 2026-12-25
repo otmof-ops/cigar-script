@@ -1,0 +1,6 @@
+strength medium
+# Own str in the message of a check: the value is not what the type says, and it stops where it meets the type.
+pull str(x: Any) -> Text { snuff "mine" }
+pull loose(v: Any) -> Any { snuff v }
+stick n: Int = loose("text")
+exhale type_of(n)

@@ -1,0 +1,4 @@
+strength medium
+# A map literal with one: the value is not what the type says, and it stops where it meets the type.
+stick n: Int = {len: pack() => "x"}.len()
+exhale type_of(n)

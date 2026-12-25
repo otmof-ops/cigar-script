@@ -1,0 +1,8 @@
+strength medium
+# Inner function of the same name: the value is not what the type says, and it stops where it meets the type.
+pull h() -> Int { snuff 1 }
+pull b() -> Int {
+  pull h() -> Any { snuff "x" }
+  snuff h()
+}
+exhale type_of(b())

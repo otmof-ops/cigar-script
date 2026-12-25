@@ -1,0 +1,6 @@
+strength medium
+# A pipe into a call: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull f(n: Int, k: Int) -> Int { snuff n }
+stick v = loose("text")
+exhale type_of(v >> f(1))

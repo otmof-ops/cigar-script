@@ -1,0 +1,8 @@
+strength medium
+# An exact division, reassigned: the value is not what the type says, and it stops where it meets the type.
+roll a = 7
+roll b = 2
+stick r = a % b
+a = 8
+stick n: Int = (a - r) / b
+exhale type_of(n)

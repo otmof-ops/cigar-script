@@ -1,0 +1,9 @@
+strength medium
+# An exact division, by a function: the value is not what the type says, and it stops where it meets the type.
+roll a = 7
+stick b = 2
+pull up() { a = a + 1 }
+stick r = a % b
+up()
+stick n: Int = (a - r) / b
+exhale type_of(n)

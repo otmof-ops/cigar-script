@@ -1,0 +1,8 @@
+strength medium
+# A method through a list of anything: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+interface Sized2 { pull size(self, k: Int) -> Int }
+impl Sized2 for P { pull size(self, k: Int) -> Int { snuff k } }
+stick ps: List<Any> = [P { a: 1 }, 5]
+for p in ps { exhale type_of(p.size(loose("x"))) }

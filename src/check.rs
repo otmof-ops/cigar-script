@@ -82,6 +82,11 @@ pub struct SourceMap {
     /// The file, or a module it uses, writes where the checker cannot follow
     /// the type: every run-time check is kept.
     pub keeps_checks: bool,
+    /// A module's text with the proven checks left out, when it has one.
+    open: Option<String>,
+    /// What the checker knows the type of, in the lowered text's offsets
+    /// ([`crate::prepare::TypeRow`]).
+    pub types: Vec<crate::prepare::TypeRow>,
 }
 
 impl SourceMap {
@@ -247,6 +252,7 @@ fn check_with(
         },
         module: false,
         audit,
+        open: true,
     };
     match kind {
         Kind::Cig => check_cig(source, &env),
@@ -267,6 +273,8 @@ struct Env<'a> {
     /// For the tests: keep each check the checker proved, as one that coughs
     /// `E1299` if it fails.
     audit: bool,
+    /// Modules give their text with the proven checks left out.
+    open: bool,
 }
 
 /// What a check that was left out coughs when the audit runs it and it
@@ -408,6 +416,8 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         modules: env.modules,
         name: env.name.clone(),
         compile: &compile_module,
+        open: env.open,
+        audit: env.audit,
     };
     let lowered = crate::phases::phase("lower", || lower::lower(&decl.blanked, &opts));
     if !lowered.diags.is_empty() {
@@ -494,15 +504,48 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     // when the whole program is checked code that writes nothing the checker
     // cannot follow: otherwise a typed list may hold what its type does not
     // say, and every check stays where it was.
-    let keeps_checks = out.keeps_checks
+    // A write the checker cannot follow counts where the file wrote it.
+    let own_keeps = out.keeps_checks || out.unsafe_at.iter().any(|at| *at < lowered.appended_at());
+    let keeps_checks = own_keeps
+        || effective == Strength::Mild
         || env
             .modules
             .borrow()
             .values()
             .any(|m| m.mild || m.keeps_checks);
+    if keeps_checks && env.open && !env.module && !env.modules.borrow().is_empty() {
+        // The modules gave their text with checks left out, and the program
+        // keeps every check: once more, with theirs kept too.
+        let kept = Env {
+            file: env.file,
+            root: env.root,
+            stack: env.stack.clone(),
+            modules: env.modules,
+            name: env.name.clone(),
+            deny: env.deny,
+            module: false,
+            audit: env.audit,
+            open: false,
+        };
+        return check_cigar(source, override_strength, &kept);
+    }
     let mut resolutions = out.resolutions;
+    // A module's text is the one with every check, and beside it the one
+    // with the proven checks left out, for a program that keeps none.
+    let opened = (env.module && !own_keeps).then(|| {
+        let mut rs = resolutions.clone();
+        rs.extend(if env.audit {
+            out.audit.clone()
+        } else {
+            out.elide.clone()
+        });
+        resolve::apply(&lowered.text, &rs).text
+    });
     if !keeps_checks && !env.module {
         resolutions.extend(if env.audit { out.audit } else { out.elide });
+    } else {
+        // Every check stays: the ones the checker would have left out too.
+        resolutions.extend(out.kept);
     }
     let applied = crate::phases::phase("typeck", || resolve::apply(&lowered.text, &resolutions));
     let mut text = applied.text.clone();
@@ -510,6 +553,10 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         // After everything else, so no place in the text moves.
         text.push_str(LEFT_OUT);
     }
+
+    // The value of each `stick` and `roll` of the text that will run, by
+    // its statement: read from cig's own tree of it, below.
+    let mut declared_values = std::collections::HashMap::new();
 
     // 5. cig's own check, of what will run.
     let back = |p: usize| lowered.original(applied.original(p));
@@ -524,6 +571,7 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
             errors.push(if appended(at) { internal(d) } else { d });
         }
         Ok(ast2) => {
+            declared_values = typeck::known::values(&ast2);
             let rep: Report = crate::phases::phase("cig", || cigscript::check::check(&ast2, &[]));
             let modules_failed = env.modules.borrow().values().any(|m| !m.errors.is_empty());
             for d in rep.errors {
@@ -582,13 +630,241 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         }
     }
     warnings.sort_by_key(|d: &Diagnostic| (d.line.unwrap_or(0), d.col.unwrap_or(0)));
+    // What the checker knows, where the text that runs still has it. A
+    // check that was still widening a `roll` when it stopped is not sure.
+    let types = if out.settled {
+        type_rows(&out.known, &lowered.text, &applied, &declared_values)
+    } else {
+        Vec::new()
+    };
     let map = SourceMap {
         lowered,
         resolved: applied,
         layers: out.layers,
         keeps_checks,
+        open: opened,
+        types,
     };
     done(effective, text, errors, warnings, program, Some(map))
+}
+
+/// The type a value's tag says, for the types that have one.
+fn tag_of(t: &types::Ty) -> Option<crate::prepare::Tag> {
+    use crate::prepare::Tag;
+    use types::Ty;
+    match t {
+        Ty::Int | Ty::Sized(_) => Some(Tag::Int),
+        Ty::Float => Some(Tag::Float),
+        Ty::Bool => Some(Tag::Bool),
+        Ty::Text | Ty::Path => Some(Tag::Text),
+        Ty::List(_) => Some(Tag::List),
+        Ty::Map(_) | Ty::Record(..) => Some(Tag::Map),
+        _ => None,
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The word that starts at `at`.
+fn word_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let rest = text.get(at..)?;
+    let len = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+    (len > 0).then_some((at, at + len))
+}
+
+/// The first place at or after `at` that is not blank.
+fn past_blank(text: &str, at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    Some(
+        at + rest
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(rest.len()),
+    )
+}
+
+/// The name a statement that starts with `keyword` at `at` declares:
+/// the word after it.
+fn name_after(text: &str, at: usize, keyword: &str) -> Option<(usize, usize)> {
+    let (_, end) = word_at(text, at).filter(|(s, e)| &text[*s..*e] == keyword)?;
+    let from = past_blank(text, end).filter(|from| *from > end)?;
+    word_at(text, from)
+}
+
+/// Parameter `index` of the function that starts at `at` (`pull name(a,
+/// b)`, `pack(a, b)`): a word between the commas of its first parentheses.
+fn param_at(text: &str, at: usize, index: usize) -> Option<(usize, usize)> {
+    let (_, mut end) =
+        word_at(text, at).filter(|(s, e)| matches!(&text[*s..*e], "pull" | "pack"))?;
+    if &text[at..end] == "pull" {
+        let from = past_blank(text, end)?;
+        end = word_at(text, from)?.1;
+    }
+    let mut at = past_blank(text, end)?;
+    if !text[at..].starts_with('(') {
+        return None;
+    }
+    at += 1;
+    for n in 0.. {
+        let from = past_blank(text, at)?;
+        let (s, e) = word_at(text, from)?;
+        if n == index {
+            return Some((s, e));
+        }
+        let next = past_blank(text, e)?;
+        if !text[next..].starts_with(',') {
+            return None;
+        }
+        at = next + 1;
+    }
+    None
+}
+
+/// What the checker knows the type of ([`typeck::known`]), as rows in the
+/// offsets of the text that runs. The checker read `read`, the lowered
+/// text, and `applied` is that text with the rewrites the types decided.
+/// A row is kept where its text was copied from one to the other whole:
+/// the same bytes, at the place its first and its last byte moved to.
+/// Anything else is left out, never guessed at.
+///
+/// `values` is the value of each `stick` and `roll` of the text that runs,
+/// by where its statement starts ([`typeck::known::values`]): a declared
+/// name's row says where its value is, and has none where the statement
+/// is not found there.
+fn type_rows(
+    known: &typeck::known::Known,
+    read: &str,
+    applied: &crate::lower::edits::Applied,
+    values: &std::collections::HashMap<usize, (usize, usize)>,
+) -> Vec<crate::prepare::TypeRow> {
+    use crate::prepare::{TypeRow, What};
+    use typeck::known::Name;
+    let moved = |start: usize, end: usize| -> Option<(usize, usize)> {
+        let text = read.get(start..end).filter(|t| !t.is_empty())?;
+        let to = applied.lowered(start)?;
+        let last = applied.lowered(end - 1)?;
+        (last + 1 == to + text.len() && applied.text.get(to..last + 1) == Some(text))
+            .then_some((to, last + 1))
+    };
+    // A statement or a function is named by where it starts.
+    let starts = |at: usize| applied.lowered(at);
+    let declared = |at: usize| {
+        let at = starts(at)?;
+        Some((at, *values.get(&at)?))
+    };
+    let mut rows = Vec::new();
+    for ((start, end), ty) in known.exprs() {
+        if let (Some(tag), Some((start, end))) = (tag_of(ty), moved(start, end)) {
+            rows.push(TypeRow {
+                start,
+                end,
+                what: What::Expr,
+                tag,
+            });
+        }
+    }
+    for (what, name, ty) in known.names() {
+        let Some(tag) = tag_of(ty) else {
+            continue;
+        };
+        let found = match what {
+            Name::Param { function, index } => param_at(read, function, index).and_then(|at| {
+                Some((
+                    at,
+                    What::Param {
+                        function: starts(function)?,
+                        index,
+                    },
+                ))
+            }),
+            Name::Stick { at } => name_after(read, at, "stick").and_then(|n| {
+                let (at, value) = declared(at)?;
+                Some((n, What::Stick { at, value }))
+            }),
+            Name::Roll { at } => name_after(read, at, "roll").and_then(|n| {
+                let (at, value) = declared(at)?;
+                Some((n, What::Roll { at, value }))
+            }),
+            Name::Loop { at } => {
+                name_after(read, at, "for").and_then(|n| Some((n, What::Loop { at: starts(at)? })))
+            }
+        };
+        let Some(((start, end), what)) = found else {
+            continue;
+        };
+        if read.get(start..end) != Some(name) {
+            continue;
+        }
+        if let Some((start, end)) = moved(start, end) {
+            rows.push(TypeRow {
+                start,
+                end,
+                what,
+                tag,
+            });
+        }
+    }
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+/// What the checker infers of a mild file, in the offsets of `text`, the
+/// mild text that runs. A mild file is not lowered, so the checker never
+/// reads it; for a compiler it is checked once more as medium, as a
+/// `.cig` file is for its hints. Where that check has no error, each row
+/// of it whose text is the file's own, unchanged, is kept at its place in
+/// the file. With an error, or for a file that uses modules, there are
+/// none.
+pub fn inferred_of_mild(text: &str, file: &Path) -> Vec<crate::prepare::TypeRow> {
+    use crate::prepare::{TypeRow, What};
+    let deeper = check_file_source(Kind::Cigar, text, Some(Strength::Medium), Some(file));
+    let (true, Some(map)) = (deeper.ok(), deeper.map.as_ref()) else {
+        return Vec::new();
+    };
+    let lowered = &deeper.source_as_cigscript_saw_it;
+    // A place of the lowered text, in the file: only where the lowering
+    // copied it.
+    let back = |p: usize| map.original(p).filter(|_| map.written(p));
+    let moved = |start: usize, end: usize| -> Option<(usize, usize)> {
+        let t = lowered.get(start..end).filter(|t| !t.is_empty())?;
+        let to = back(start)?;
+        let last = back(end - 1)?;
+        (last + 1 == to + t.len() && text.get(to..last + 1) == Some(t)).then_some((to, last + 1))
+    };
+    let mut rows: Vec<TypeRow> = map
+        .types
+        .iter()
+        .filter_map(|r| {
+            let (start, end) = moved(r.start, r.end)?;
+            let what = match r.what {
+                What::Expr => What::Expr,
+                What::Param { function, index } => What::Param {
+                    function: back(function)?,
+                    index,
+                },
+                What::Stick { at, value } => What::Stick {
+                    at: back(at)?,
+                    value: moved(value.0, value.1)?,
+                },
+                What::Roll { at, value } => What::Roll {
+                    at: back(at)?,
+                    value: moved(value.0, value.1)?,
+                },
+                What::Loop { at } => What::Loop { at: back(at)? },
+            };
+            Some(TypeRow {
+                start,
+                end,
+                what,
+                tag: r.tag,
+            })
+        })
+        .collect();
+    rows.sort();
+    rows.dedup();
+    rows
 }
 
 /// Is this the gate's finding for the word `use`? A mild file may write
@@ -613,7 +889,8 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         name: name.to_string(),
         deny: Deny::default(),
         module: true,
-        audit: false,
+        audit: opts.audit,
+        open: opts.open,
     };
     let c = check_cigar(src, None, &env);
     let text = &c.source_as_cigscript_saw_it;
@@ -628,6 +905,22 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         _ => (text.clone(), String::new()),
     };
     let (exports, declared) = lower::module_names(src, &c.program);
+    let parts = |text: &str| match (
+        text.find(lower::APPENDED_MARK),
+        text.find(lower::PROGRAM_MARK),
+    ) {
+        (Some(a), Some(p)) if a <= p => (
+            text[..a].to_string(),
+            text[a + lower::APPENDED_MARK.len()..p].to_string(),
+        ),
+        _ => (text.to_string(), String::new()),
+    };
+    let open = c
+        .map
+        .as_ref()
+        .and_then(|m| m.open.as_deref())
+        .filter(|_| c.errors.is_empty())
+        .map(parts);
     Module {
         name: name.to_string(),
         path: path.to_path_buf(),
@@ -639,6 +932,7 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         errors: c.errors,
         mild: c.strength == Strength::Mild,
         keeps_checks: c.map.as_ref().is_none_or(|m| m.keeps_checks),
+        open,
     }
 }
 
@@ -709,4 +1003,72 @@ fn placed(mut ds: Vec<Diagnostic>, source: &str) -> Vec<Diagnostic> {
         }
     }
     ds
+}
+
+#[cfg(test)]
+mod type_row_tests {
+    use super::*;
+    use crate::lower::edits::Edits;
+    use crate::prepare::{Tag, What};
+    use crate::typeck::known::Known;
+
+    /// A row is kept where its text was copied whole, at the place it
+    /// moved to; text an edit changed, in whole or at one end, has no row.
+    #[test]
+    fn a_row_follows_copied_text_and_is_dropped_where_an_edit_changed_it() {
+        let read = "exhale xs[0] + y\n";
+        let place = |needle: &str| {
+            let s = read.find(needle).unwrap();
+            (s, s + needle.len())
+        };
+        let mut known = Known::default();
+        for needle in ["xs[0]", "y", "xs[0] + y", "xs"] {
+            let (s, e) = place(needle);
+            known.expr(s, e, &types::Ty::Int);
+        }
+        // Nothing changed: every row, where it was.
+        let none = std::collections::HashMap::new();
+        let same = type_rows(&known, read, &Edits::default().apply(read), &none);
+        assert_eq!(same.len(), 4);
+        assert!(same
+            .iter()
+            .all(|r| r.what == What::Expr && r.tag == Tag::Int));
+        // A wrapper opened before `xs` and `y` replaced.
+        let mut edits = Edits::default();
+        let (xs, _) = place("xs[0]");
+        let (y, y_end) = place("y");
+        edits.open(xs, "_cg_w(");
+        edits.replace(y, y_end, "_cg_get(y)");
+        let applied = edits.apply(read);
+        assert_eq!(applied.text, "exhale _cg_w(xs[0] + _cg_get(y)\n");
+        let rows = type_rows(&known, read, &applied, &none);
+        let texts: Vec<&str> = rows.iter().map(|r| &applied.text[r.start..r.end]).collect();
+        assert_eq!(texts, ["xs", "xs[0]"], "{rows:?}");
+        // An expression seen as two types is of neither.
+        known.expr(xs, xs + 2, &types::Ty::Float);
+        let rows = type_rows(&known, read, &Edits::default().apply(read), &none);
+        assert!(
+            !rows.iter().any(|r| (r.start, r.end) == (xs, xs + 2)),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_declared_name_is_found_in_the_text_or_left_out() {
+        let text = "pull add(a, b) { snuff a }\nstick f = pack(x) => x\nstick n = 1\nroll  m = 2\nfor it in [1] { exhale it }\n";
+        let word = |s: Option<(usize, usize)>| s.map(|(a, b)| &text[a..b]);
+        assert_eq!(word(param_at(text, 0, 0)), Some("a"));
+        assert_eq!(word(param_at(text, 0, 1)), Some("b"));
+        assert_eq!(param_at(text, 0, 2), None);
+        let pack = text.find("pack").unwrap();
+        assert_eq!(word(param_at(text, pack, 0)), Some("x"));
+        assert_eq!(param_at(text, pack + 1, 0), None);
+        let stick = text.find("stick n").unwrap();
+        assert_eq!(word(name_after(text, stick, "stick")), Some("n"));
+        assert_eq!(name_after(text, stick, "roll"), None);
+        let roll = text.find("roll").unwrap();
+        assert_eq!(word(name_after(text, roll, "roll")), Some("m"));
+        let looped = text.find("for").unwrap();
+        assert_eq!(word(name_after(text, looped, "for")), Some("it"));
+    }
 }

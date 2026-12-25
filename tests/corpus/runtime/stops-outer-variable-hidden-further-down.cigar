@@ -1,0 +1,9 @@
+strength medium
+# Outer variable hidden further down: the value is not what the type says, and it stops where it meets the type.
+stick x = 5
+pull o() -> Int {
+  pull g() -> Int { snuff x }
+  stick x = "text"
+  snuff g()
+}
+exhale type_of(o())

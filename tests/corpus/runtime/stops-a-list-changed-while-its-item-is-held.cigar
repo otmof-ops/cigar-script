@@ -1,0 +1,8 @@
+strength medium
+# A list changed while its item is held: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll xs: List<Any> = [1]
+stick ys: List<Int> = loose(xs)
+xs[0] = "text"
+stick k: Int = ys[0]
+exhale type_of(k)

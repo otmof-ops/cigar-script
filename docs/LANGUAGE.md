@@ -152,6 +152,10 @@ code, which is reported past the end of the file with the lowered text.
 A program `cigcompile build` made of the file shows a run-time error the
 same way: every program of a medium or full file carries the file as written
 and the lowering's map of it, and cig's runtime shows the place from them.
+The types you write also make that program faster: the compiler takes each
+as a guess of what a value is, which its machine code checks where the value
+is made, so a type that does not hold at run time (a value that came through
+an `Any`) costs a compare and never changes what the program does.
 Every construct is defined by what it lowers to, which is what keeps the
 whole language CigScript underneath.
 
@@ -831,23 +835,72 @@ type system are written; each rule has programs in `tests/corpus` and
   - **No check stands** on a parameter of a function called by its name from
     checked code, on a result or a binding whose value the checker proved,
     or on an empty list or map written out.
+  - **What arithmetic gives** is proven as cig gives it: two `Int`s make an
+    `Int` under `+`, `-`, `*` and `%`; under `/` they make a number, an
+    `Int` where it divides exactly and a float where it does not, which no
+    type says and which is all a `Float` asks; a `Float` with any number is
+    a `Float`. So `snuff (x + y) / 2` in a function declared `-> Float` has
+    no check, and in one declared `-> Int` it keeps its check.
+  - **What a built-in gives** is proven where cig fixes it. Some give one
+    type whatever they are handed, or raise: `math.sqrt` a number,
+    `math.floor` an `Int`, `math.round(x)` an `Int` and `math.round(x, 2)` a
+    number, `s.len()` an `Int`, `s.split(",")` a list of texts. Some hand on
+    what they were given: `slice`, `reverse`, `sort`, `unique`, `copy` and
+    `filter` give a list of the list's own items, `pop`, `first`, `last`,
+    `min` and `max` one of them or `null`, a map's `values` its values, and
+    `math.abs`, `math.min` and `math.max` of numbers one of the numbers. The
+    table is `src/typeck/fixed.rs`, and a test asks cig about every row. Any
+    other built-in's result (`json.parse`, `fs.read_text`) is checked where
+    it meets a declared type. `m.get(k, d)` gives a value of the map or `d`.
+  - **A division that is exact** gives an `Int`: `(v - v % base) / base`,
+    with the remainder written there or taken into a `stick` while `v` and
+    `base` held what they hold at the division.
+  - **A record written out is a map written out.** `P { x: a, y: b }` with
+    every field, in the record's order, is the map the constructor would
+    make (`{__record: "P", x: a, y: b}`), so a record has one shape wherever
+    it is made. A field that is not proven is checked where it is given, by
+    the constructor's own words (`P.x should be Float`). A field left to its
+    default, fields in another order, a record with type parameters and a
+    record made from data nobody checked go through the constructor. What
+    prints, compares, derives and errors is the same.
   - **The door.** A function is also reached by code that is not checked
     against its signature: as a value (`stick f: Any = inc`, `xs.map(inc)`,
     `[inc]`), or with type parameters. Such a use names the function's door,
     `__cg_door_inc`, written on the function's own line, which checks each
     parameter and calls it. A function nothing reaches that way has none.
+  - **A method of an `impl`** written for one type is a function like any
+    other. `p.scaled(2.0)` with `p` a `Pt` calls the `impl`'s function by its
+    name, the function has no guards, and what it gives back is proven for
+    whatever takes it next (`p.scaled(2.0).dot(p)`). An argument that is not
+    proven is checked where the call is written, in the method's own words
+    (`scaled: k should be Float`), and so is a receiver the checker has only
+    on a built-in's word. The same holds for an operator a record gives
+    (`a + b` through `impl Add`). A method picked by the value when the
+    program runs (`s.scaled(k)` with `s` an `Any`, a bounded `T`) goes
+    through the function's door. An `impl` with type parameters, and a
+    method called inside an interpolated text with an argument that is not
+    proven, keep their guards.
   - **When every check stays.** A typed list can come to hold what its type
     does not say in two ways the checker cannot follow: a write through an
     `Any` or into a list or map of `Any` (`a.push("x")` where `a` is the
     typed list seen as an `Any`), and a value it cannot prove put into a
-    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A program
-    that does either, or uses a mild module, keeps every check where it was
-    before, each a little cheaper; so does a module, whose functions are
-    reached through the names it exports. A method of an `impl` keeps its
-    guards too.
+    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A write
+    the lowering makes itself (in a derived `impl`, in what holds a
+    `Map<K, V>`) is into what its helper keeps, and does not count. A program
+    that does either anywhere, in the file or in a module it uses, or that
+    is mild or uses a mild module, keeps every check where it was before,
+    each a little cheaper.
+  - **A module** is lowered as a file is. Its functions call one another
+    with no guards, and what it hands to the file that uses it
+    (`plan.double`) is each function's door.
   - **What does not change:** what a program prints, its errors and their
     codes. An `E1210` for a parameter names it as before (`inc: n should be
     Int`), at the call that handed the value over.
+  - **Steps.** A guard was a statement, and a result was a binding, a guard
+    and a `snuff`: a typed program now takes fewer steps, which shows in a
+    step budget (`cigar run --max-steps`) and in nothing else.
+  The reasons, what was weighed and the measurements are in
+  [ADR 0003](decisions/0003-checks-at-boundaries.md).
 - **Every path returns.** A function whose result is not `T?`, `Null` or `Any`
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on

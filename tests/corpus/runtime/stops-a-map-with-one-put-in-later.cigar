@@ -1,0 +1,6 @@
+strength medium
+# A map with one put in later: the value is not what the type says, and it stops where it meets the type.
+roll m: Map<Text, Any> = {}
+m["keys"] = pack() => 3
+stick n: List<Text> = m.keys()
+exhale type_of(n)

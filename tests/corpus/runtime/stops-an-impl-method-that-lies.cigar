@@ -1,0 +1,9 @@
+strength medium
+# An impl method that lies: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+interface Counted { pull size(self) -> Int }
+impl Counted for P { pull size(self) -> Int { snuff loose("x") } }
+stick p = P { a: 1 }
+stick n: Int = p.size()
+exhale type_of(n)

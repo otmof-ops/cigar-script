@@ -1,0 +1,6 @@
+strength medium
+# A receiver that lies: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick a = loose({len: pack() => "x"})
+pull f(t: Text) -> Int { snuff t.len() }
+exhale type_of(f(a))

@@ -1,0 +1,7 @@
+strength medium
+# The other order: the value is not what the type says, and it stops where it meets the type.
+pull b() -> Int { pull h() -> Any { snuff "x" }
+snuff h() }
+pull a() -> Int { pull h() -> Int { snuff 1 }
+snuff h() }
+exhale type_of(a()), type_of(b())

@@ -1,0 +1,8 @@
+strength medium
+# A loop body names a function later: the value is not what the type says, and it stops where it meets the type.
+pull two(x: Int) -> Int { snuff x }
+for i in 1..2 {
+  pull g() -> Int { snuff two(1) }
+  stick two = pack(x) => "text"
+  exhale type_of(g())
+}

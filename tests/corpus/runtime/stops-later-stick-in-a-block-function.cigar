@@ -1,0 +1,9 @@
+strength medium
+# Later stick in a block, function: the value is not what the type says, and it stops where it meets the type.
+pull two(x: Any) -> Int { snuff 1 }
+pull o() -> Int {
+  pull g() -> Int { snuff two(0) }
+  stick two = pack(x) => "text"
+  snuff g()
+}
+exhale type_of(o())

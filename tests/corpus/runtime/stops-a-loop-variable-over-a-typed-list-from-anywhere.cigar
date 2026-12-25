@@ -1,0 +1,7 @@
+strength medium
+# A loop variable over a typed list from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick xs = loose(["a"])
+pull f(ys: List<Int>) -> Int { for y in ys { snuff y }
+snuff 0 }
+exhale type_of(f(xs))

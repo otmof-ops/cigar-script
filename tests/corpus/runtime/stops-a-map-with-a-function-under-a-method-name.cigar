@@ -1,0 +1,5 @@
+strength medium
+# A map with a function under a method name: the value is not what the type says, and it stops where it meets the type.
+stick m: Map<Text, Any> = {len: pack() => "x"}
+stick n: Int = m.len()
+exhale type_of(n)

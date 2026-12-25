@@ -1,0 +1,7 @@
+strength medium
+# A generic that lies, by inference: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull pick<T>(x: T) -> T { snuff loose("text") }
+stick a = pick(1)
+stick n: Int = a
+exhale type_of(n)

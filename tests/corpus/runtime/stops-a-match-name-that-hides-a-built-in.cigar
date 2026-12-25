@@ -1,0 +1,5 @@
+strength medium
+# A match name that hides a built-in: the value is not what the type says, and it stops where it meets the type.
+stick v: Any = pack(x) => "text"
+stick n: Int = match v { len => len([1]) }
+exhale type_of(n)

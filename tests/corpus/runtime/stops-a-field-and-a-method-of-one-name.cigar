@@ -1,0 +1,7 @@
+strength medium
+# A field and a method of one name: the value is not what the type says, and it stops where it meets the type.
+record P { len: Any }
+interface Counted { pull size(self) -> Int }
+impl Counted for P { pull size(self) -> Int { snuff self.len() } }
+stick p = P { len: pack() => "x" }
+exhale type_of(p.size())

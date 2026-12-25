@@ -1,0 +1,10 @@
+strength medium
+# Outer variable hidden, early call: the value is not what the type says, and it stops where it meets the type.
+stick n = "text"
+pull o() -> Int {
+  stick r = g()
+  stick n = 5
+  pull g() -> Int { snuff n }
+  snuff r
+}
+exhale type_of(o())

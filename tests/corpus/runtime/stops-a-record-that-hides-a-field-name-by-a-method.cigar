@@ -1,0 +1,6 @@
+strength medium
+# A record that hides a field name by a method: the value is not what the type says, and it stops where it meets the type.
+record P { get: Any }
+stick p = P { get: pack(k, d) => "t" }
+stick n: Int = p.get("a", 1)
+exhale type_of(n)

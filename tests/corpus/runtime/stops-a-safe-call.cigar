@@ -1,0 +1,6 @@
+strength medium
+# A safe call: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick s: Any = loose({len: pack() => "x"})
+stick n: Int? = s?.len()
+exhale type_of(n)

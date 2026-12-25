@@ -1,0 +1,2 @@
+E1210
+m should be Map<Int> and is Map: m.has is a function, not Int

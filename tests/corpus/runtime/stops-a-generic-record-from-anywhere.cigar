@@ -1,0 +1,7 @@
+strength medium
+# A generic record from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record Box<T> { v: T }
+stick b: Box<Int> = loose(Box { v: "text" })
+stick k: Int = b.v
+exhale type_of(k)

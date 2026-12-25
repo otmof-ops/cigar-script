@@ -1,0 +1,7 @@
+strength medium
+# A function that lies about its result: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull ap(f: (Int) -> Int, x: Int) -> Int { snuff f(x) }
+pull h(x: Any) -> Any { snuff "text" }
+stick k: Any = h
+exhale type_of(ap(k, 1))

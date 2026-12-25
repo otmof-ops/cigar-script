@@ -8,8 +8,10 @@
 
 mod bounds;
 mod derive;
+pub mod fixed;
 mod impls;
 mod keyed;
+pub mod known;
 pub mod lint;
 mod operators;
 pub mod stdlib;
@@ -64,11 +66,25 @@ pub struct Output {
     /// that says it was left out (`_cg_left_out` where `_cg_why` stood): what
     /// the tests run to see that none of them could have failed.
     pub audit: Vec<Resolution>,
+    /// Checks the checker writes itself (on a typed `roll` set to an `Any`)
+    /// and proved cannot fail: written only into a program that keeps every
+    /// check.
+    pub kept: Vec<Resolution>,
     /// This file writes where the checker cannot follow the type (through
     /// an `Any`, or a value it cannot see into a typed list, map or field):
     /// what a typed name holds may then differ from its type, and every
     /// check stays.
     pub keeps_checks: bool,
+    /// The type of each expression and declared name, for a compiler, and
+    /// whether the passes settled: a check that stopped while a `roll` was
+    /// still widening is not sure of its types.
+    pub known: known::Known,
+    pub settled: bool,
+    /// Where each such write is, in the lowered text. One in the text the
+    /// lowering appends (a derived `impl`, the helpers of a keyed map) is
+    /// the lowering's own, into what the helper keeps for itself, and does
+    /// not count: the caller knows where the file's own text ends.
+    pub unsafe_at: Vec<usize>,
 }
 
 /// What a layer expression chose: where it is in the file as written, which
@@ -187,6 +203,7 @@ pub fn check_all_strength(
         if settled || pass == 3 {
             // Passes ran out with names still turning up: nothing is proven.
             out.keeps_checks |= !settled;
+            out.settled = settled;
             return out;
         }
         for (decl, t) in widened {
@@ -242,6 +259,22 @@ fn check_pass(
             }
         },
     );
+    // A door is named after its function: two functions of one name keep
+    // their guards.
+    let mut named = HashSet::new();
+    let mut twice = HashSet::new();
+    lint::walk_stmts(
+        &ast.body,
+        &mut |s| {
+            if let Stmt::Pull(f) = s {
+                if !named.insert(f.name.clone()) {
+                    twice.insert(f.name.clone());
+                }
+            }
+        },
+        &mut |_| {},
+    );
+    ck.blocked.extend(twice);
     ck.closure_assigned.extend(by_pulls);
     ck.closure_assigned.extend(by_packs);
     ck.top_assigned = assigned(&ast.body);
@@ -257,7 +290,11 @@ fn check_pass(
             parts: ck.parts,
             elide: ck.elide,
             audit: ck.audit,
+            kept: ck.kept,
             keeps_checks: ck.unsafe_writes,
+            known: ck.known,
+            settled: false,
+            unsafe_at: ck.unsafe_at,
         },
         ck.widened,
         ck.doubts,
@@ -502,6 +539,15 @@ fn shape(t: &Ty) -> Shape {
     }
 }
 
+/// What a value is to cig's arithmetic.
+#[derive(Clone, Copy, PartialEq)]
+enum Num {
+    /// A whole number, certainly.
+    Whole,
+    /// A whole number or a float.
+    Number,
+}
+
 /// A function whose guards on its parameters can move to a door.
 struct OpenFn {
     /// Where its `pull` starts: the door is written there, on its line.
@@ -511,9 +557,24 @@ struct OpenFn {
     drops: Vec<Resolution>,
     audits: Vec<Resolution>,
     guards: Vec<String>,
+    /// What each of those guards tests: the parameter and the type.
+    wants: Vec<(String, Ty)>,
     params: Vec<String>,
     /// A module hands it to whoever uses the module.
     public: bool,
+}
+
+/// A dispatcher declared beside the statement that calls a method on a
+/// value the checker cannot see.
+struct Dispatcher {
+    /// Where its text is among the resolutions.
+    slot: usize,
+    name: String,
+    iface: String,
+    method: String,
+    /// Its parameters after `self`, with the `, ` before them, and without.
+    list: String,
+    plain: String,
 }
 
 /// A check the lowering wrote as a statement: `if not <test of var>
@@ -594,6 +655,15 @@ fn proves(found: &Ty, want: &Ty) -> bool {
         (Fn(..), Fn(..)) => true,
         (Record(a, _), Record(b, _)) | (Enum(a, _), Enum(b, _)) => a == b,
         _ => !crate::lower::ty::checks(want),
+    }
+}
+
+/// Can a value of type `t` be a function?
+fn may_be_a_function(t: &Ty) -> bool {
+    match t {
+        Ty::Any | Ty::Fn(..) | Ty::Param(_) | Ty::Never => true,
+        Ty::Opt(t) => may_be_a_function(t),
+        _ => false,
     }
 }
 
@@ -846,6 +916,25 @@ struct Var {
     /// What it holds is what its type says: it was checked on its way in, or
     /// every value it was given came from checked code the checker followed.
     proven: bool,
+    /// The name was something else's before this line: another variable's, a
+    /// function's or a built-in's.
+    hides: bool,
+    /// Which value it holds: a new number where it is declared and wherever
+    /// it may have been assigned.
+    version: u64,
+    /// A `stick` declared `a % d`: the two names, and which value each held.
+    rem: Option<(String, u64, String, u64)>,
+}
+
+/// The names a block's own statements bring.
+struct Names {
+    /// The scope they go into.
+    scope: usize,
+    /// What a `stick`, a `roll` or a `chain` further down declares.
+    coming: HashSet<String>,
+    /// Its functions, by where each `pull` starts: they are there from the
+    /// block's first statement on.
+    pulls: HashMap<String, usize>,
 }
 
 struct FnCtx {
@@ -890,8 +979,24 @@ struct Ck<'a> {
     /// How many `${...}` enclose the expression being checked.
     interpolating: usize,
     scopes: Vec<HashMap<String, Var>>,
+    /// The blocks around, outermost first: what each brings by its own
+    /// statements.
+    blocks: Vec<Names>,
+    /// Where the scopes of the function being read start: a `pull`'s or a
+    /// function value's, whichever is nearest, and the nearest `pull`'s.
+    own_from: usize,
+    pull_from: usize,
     fns: HashMap<String, types::FnSig>,
     impl_self: HashMap<String, Ty>,
+    /// The functions of the `impl`s written for one type (no type parameter
+    /// of the `impl` or of the method, and not the prelude's): their guards
+    /// can move to a door, as any function's can.
+    impl_open: HashSet<String>,
+    /// The method calls whose value is what one `impl`'s function gave back
+    /// under a declared result, by where each is written.
+    static_ret: HashSet<(usize, usize)>,
+    /// The dispatchers declared beside a statement.
+    dispatchers: Vec<Dispatcher>,
     ctx: Vec<FnCtx>,
     /// Names a closure written so far assigns to: a call may run it, so a
     /// null check on one does not outlast a call.
@@ -932,8 +1037,14 @@ struct Ck<'a> {
     elide: Vec<Resolution>,
     /// See [`Output::audit`].
     audit: Vec<Resolution>,
-    /// See [`Output::keeps_checks`].
+    /// See [`Output::kept`].
+    kept: Vec<Resolution>,
+    /// The last number given to a name's state: a name gets a new one where
+    /// it is declared and wherever it may be assigned.
+    versions: u64,
+    /// See [`Output::keeps_checks`] and [`Output::unsafe_at`].
     unsafe_writes: bool,
+    unsafe_at: Vec<usize>,
     /// Every place a function with guards is named: its name, the place, and
     /// whether whoever is there is not checked against its signature.
     fn_uses: Vec<(String, usize, usize, bool)>,
@@ -952,6 +1063,8 @@ struct Ck<'a> {
     doubted: HashSet<usize>,
     doubts: HashSet<usize>,
     seen: HashSet<(&'static str, usize, usize)>,
+    /// The types found, for a compiler ([`known`]).
+    known: known::Known,
 }
 
 impl<'a> Ck<'a> {
@@ -961,10 +1074,14 @@ impl<'a> Ck<'a> {
             fns.insert(s.name.clone(), s.clone());
         }
         let mut impl_self = HashMap::new();
+        let mut impl_open = HashSet::new();
         for im in &prog.impls {
             for m in &im.methods {
                 let n = types::impl_fn_name(&im.interface, &im.for_ty, &m.name);
                 impl_self.insert(n.clone(), im.for_ty.clone());
+                if im.generics.is_empty() && !im.builtin && m.generics.is_empty() {
+                    impl_open.insert(n.clone());
+                }
                 let mut s = m.clone();
                 for p in s.params.iter_mut() {
                     if p.name == "self" && p.ty.is_none() {
@@ -993,8 +1110,14 @@ impl<'a> Ck<'a> {
             selecting: std::cell::Cell::new(0),
             interpolating: 0,
             scopes: vec![],
+            blocks: vec![],
+            own_from: 0,
+            pull_from: 0,
             fns,
             impl_self,
+            impl_open,
+            static_ret: HashSet::new(),
+            dispatchers: Vec::new(),
             ctx: vec![],
             closure_assigned: HashSet::new(),
             top_assigned: HashSet::new(),
@@ -1009,7 +1132,10 @@ impl<'a> Ck<'a> {
             entered: HashMap::new(),
             elide: Vec::new(),
             audit: Vec::new(),
+            kept: Vec::new(),
+            versions: 0,
             unsafe_writes: false,
+            unsafe_at: Vec::new(),
             fn_uses: Vec::new(),
             open_fns: HashMap::new(),
             blocked: HashSet::new(),
@@ -1020,6 +1146,7 @@ impl<'a> Ck<'a> {
             fn_assigned: Vec::new(),
             arm: None,
             seen: HashSet::new(),
+            known: known::Known::default(),
         }
     }
 
@@ -1132,7 +1259,7 @@ impl<'a> Ck<'a> {
             | ExprKind::Lambda { .. } => true,
             ExprKind::List(items) => items.iter().all(|i| self.trusted(i)),
             ExprKind::Map(entries) => entries.iter().all(|(_, v)| self.trusted(v)),
-            ExprKind::Ident(n) => self.find_var(n).is_none_or(|v| v.proven),
+            ExprKind::Ident(n) => self.find_var(n).is_none_or(|v| v.proven) && !self.unsure(n),
             ExprKind::Unary { expr, .. } => self.trusted(expr),
             ExprKind::Binary { op, lhs, rhs } => {
                 matches!(op, BinOp::Range) || (self.trusted(lhs) && self.trusted(rhs))
@@ -1146,22 +1273,250 @@ impl<'a> Ck<'a> {
                         args.first().is_some_and(|a| self.trusted(a))
                     } else if f.starts_with("_cg_new_") || f == "_cg_show" {
                         true
-                    } else if let Some(s) = self.fns.get(f) {
-                        s.ret.is_some()
+                    } else if self.unsure(f) {
+                        false
+                    } else if let Some(s) = self.fn_named(f) {
+                        // Nothing in a function can test that a value is a
+                        // `T`: a result whose type names a type parameter is
+                        // the caller's to check.
+                        let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
+                        s.ret.as_ref().is_some_and(|r| !mentions(r, &gens))
                     } else {
-                        matches!(f.as_str(), "len" | "str")
+                        self.fixed_trusted(e)
                     }
                 }
                 _ => false,
             },
-            ExprKind::Method { receiver, name, .. } => match name.as_str() {
-                "len" | "is_empty" | "contains" | "has" | "starts_with" | "ends_with" | "upper"
-                | "lower" | "trim" | "trim_start" | "trim_end" | "keys" => true,
-                "copy" => self.trusted(receiver),
-                _ => false,
-            },
+            ExprKind::Method { receiver, name, .. } => {
+                (name == "copy" && self.trusted(receiver) && !self.may_hold(receiver, name))
+                    || self.fixed_trusted(e)
+                    // What one `impl`'s function declares and checks.
+                    || self.static_ret.contains(&(e.span.start, e.span.end))
+            }
             _ => false,
         }
+    }
+
+    /// Can the value of `receiver` hold a function of its own called `name`?
+    /// cig calls that before a map's method.
+    fn may_hold(&self, receiver: &Expr, name: &str) -> bool {
+        let Some(t) = self.known_ty(receiver) else {
+            return true;
+        };
+        match t {
+            Ty::Map(v) => may_be_a_function(&v),
+            Ty::Record(r, _) => {
+                let fields = self.prog.records.get(&r).map(|r| &r.fields);
+                fields.is_none_or(|f| f.iter().any(|(n, _)| n == name))
+            }
+            Ty::Text | Ty::Path | Ty::List(_) | Ty::ListView(_) | Ty::Enum(..) => false,
+            _ => true,
+        }
+    }
+
+    /// The row of the table of what cig fixes (`fixed.rs`) for the
+    /// built-in `e` calls, with what it is called on and its arguments.
+    fn fixed_of<'e>(
+        &self,
+        e: &'e Expr,
+    ) -> Option<(&'static fixed::Row, Option<&'e Expr>, &'e [Expr])> {
+        use fixed::On;
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                let ExprKind::Ident(f) = &callee.kind else {
+                    return None;
+                };
+                if !self.is_cigs(f) {
+                    return None;
+                }
+                fixed::find(On::Global, f, args.len()).map(|r| (r, None, args.as_slice()))
+            }
+            ExprKind::Method {
+                receiver,
+                name,
+                args,
+                safe: false,
+            } => {
+                if let ExprKind::Ident(m) = &receiver.kind {
+                    if self.is_cigs(m) && stdlib::is_module(m) {
+                        let module = ["math", "text", "hash", "json"]
+                            .into_iter()
+                            .find(|x| x == m)?;
+                        return fixed::find(On::Module(module), name, args.len())
+                            .map(|r| (r, None, args.as_slice()));
+                    }
+                }
+                let on = match self.known_ty(receiver)? {
+                    Ty::Text | Ty::Path => On::Text,
+                    Ty::List(_) | Ty::ListView(_) => On::List,
+                    Ty::Map(v) if !may_be_a_function(&v) => On::Map,
+                    _ => return None,
+                };
+                fixed::find(on, name, args.len()).map(|r| (r, Some(&**receiver), args.as_slice()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Is what the built-in `e` calls gives proven: cig fixes it, or it is
+    /// handed on from what is proven?
+    fn fixed_trusted(&self, e: &Expr) -> bool {
+        use fixed::Gives::*;
+        let Some((row, on, args)) = self.fixed_of(e) else {
+            return false;
+        };
+        // A method is the one its row speaks of when what it is called on is
+        // what its type says.
+        if on.is_some_and(|r| !self.trusted(r)) {
+            return false;
+        }
+        match row.gives {
+            Int | Number | Text | Bool | Null | Texts => true,
+            ItsItems | AnItemOrNull | AnItem | ItsValues | AValueOrNull => on.is_some(),
+            HeldOrDefault => on.is_some() && args.last().is_some_and(|a| self.trusted(a)),
+            AnArgument => args
+                .iter()
+                .all(|a| self.trusted(a) && self.num_kind(a).is_some()),
+        }
+    }
+
+    /// The type cig fixes for what the built-in `e` calls gives.
+    fn fixed_ty(&self, e: &Expr) -> Option<Ty> {
+        use fixed::Gives::*;
+        let (row, on, args) = self.fixed_of(e)?;
+        let held = |this: &Self| match on.and_then(|r| this.known_ty(r))? {
+            Ty::List(t) | Ty::ListView(t) | Ty::Map(t) => Some(*t),
+            _ => None,
+        };
+        Some(match row.gives {
+            Int => Ty::Int,
+            Number => Ty::Float,
+            Text => Ty::Text,
+            Bool => Ty::Bool,
+            Null => Ty::Null,
+            Texts => Ty::List(Box::new(Ty::Text)),
+            ItsItems | ItsValues => Ty::List(Box::new(held(self)?)),
+            AnItemOrNull | AValueOrNull => opt(held(self)?),
+            AnItem => held(self)?,
+            // What it holds, when the default is one of those too.
+            HeldOrDefault => {
+                let (h, d) = (held(self)?, self.known_ty(args.last()?)?);
+                if !proves(&d, &h) {
+                    return None;
+                }
+                h
+            }
+            // One of its arguments: whole when each is, a number when each
+            // is one.
+            AnArgument => {
+                let kinds: Option<Vec<Num>> = args.iter().map(|a| self.num_kind(a)).collect();
+                let kinds = kinds.filter(|k| !k.is_empty())?;
+                if kinds.iter().all(|k| *k == Num::Whole) {
+                    Ty::Int
+                } else {
+                    Ty::Float
+                }
+            }
+        })
+    }
+
+    /// The result type of the function `e` calls by its name, where it is
+    /// declared and names no type parameter.
+    fn declared_result(&self, e: &Expr) -> Option<Ty> {
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return None;
+        };
+        let ExprKind::Ident(f) = &callee.kind else {
+            return None;
+        };
+        if self.find_var(f).is_some() {
+            return None;
+        }
+        self.fn_named(f)
+            .filter(|s| s.generics.is_empty())
+            .and_then(|s| s.ret.clone())
+    }
+
+    /// The type of a value read from its shape: a path, something written
+    /// out, or what a built-in in the table gives.
+    fn known_ty(&self, e: &Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Str(_) => Some(Ty::Text),
+            ExprKind::Int(_) => Some(Ty::Int),
+            ExprKind::Float(_) => Some(Ty::Float),
+            ExprKind::Bool(_) => Some(Ty::Bool),
+            ExprKind::Null => Some(Ty::Null),
+            ExprKind::List(_) => Some(Ty::List(Box::new(Ty::Any))),
+            ExprKind::Map(_) => Some(Ty::Map(Box::new(Ty::Any))),
+            ExprKind::Call { .. } | ExprKind::Method { .. } => {
+                self.declared_result(e).or_else(|| self.fixed_ty(e))
+            }
+            _ => self.path_ty(e),
+        }
+    }
+
+    /// What cig's arithmetic makes of `e`, read from its shape: a whole
+    /// number, or a number (a whole one or a float). Two `Int`s give an
+    /// `Int` under `+`, `-`, `*` and `%`, and a number under `/`: an `Int`
+    /// where it divides exactly, a float where it does not. A float with any
+    /// number gives a float, and anything typed `Float` may hold a whole
+    /// number, so `Float` is a number too. `None`: not known to be one.
+    fn num_kind(&self, e: &Expr) -> Option<Num> {
+        match &e.kind {
+            ExprKind::Int(_) => Some(Num::Whole),
+            ExprKind::Float(_) => Some(Num::Number),
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr,
+            } => self.num_kind(expr),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (a, b) = (self.num_kind(lhs)?, self.num_kind(rhs)?);
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Rem => {
+                        Some(if a == Num::Whole && b == Num::Whole {
+                            Num::Whole
+                        } else {
+                            Num::Number
+                        })
+                    }
+                    BinOp::Div if a == Num::Whole && b == Num::Whole && self.divides(lhs, rhs) => {
+                        Some(Num::Whole)
+                    }
+                    BinOp::Div => Some(Num::Number),
+                    _ => None,
+                }
+            }
+            ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Index { .. } => {
+                match self.path_ty(e)? {
+                    Ty::Int => Some(Num::Whole),
+                    Ty::Float => Some(Num::Number),
+                    _ => None,
+                }
+            }
+            ExprKind::Call { .. } => match self.declared_result(e).or_else(|| self.fixed_ty(e))? {
+                Ty::Int => Some(Num::Whole),
+                Ty::Float => Some(Num::Number),
+                _ => None,
+            },
+            ExprKind::Method { .. } => match self.fixed_ty(e)? {
+                Ty::Int => Some(Num::Whole),
+                Ty::Float => Some(Num::Number),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `proves`, for a value: its static type proves the type wanted, or
+    /// its arithmetic does (`a / b` of two `Int`s is typed `Any`, and is a
+    /// number all the same, which is what a `Float` asks).
+    fn proves_value(&self, e: &Expr, found: &Ty, want: &Ty) -> bool {
+        proves(found, want)
+            || matches!(
+                (strip_opt(want), self.num_kind(e)),
+                (Ty::Float, Some(_)) | (Ty::Int, Some(Num::Whole))
+            )
+            || self.fixed_ty(e).is_some_and(|t| proves(&t, want))
     }
 
     /// The type of a name, of a field of a record, or of an element of a
@@ -1200,26 +1555,101 @@ impl<'a> Ck<'a> {
     /// Through an `Any`, or with a value that is not proven to be a `want`,
     /// what the holder's type says can stop being true: the program then
     /// keeps every check.
-    fn written_into(&mut self, holder: &Ty, want: Option<&Ty>, value: &Expr, vt: &Ty, set: bool) {
+    fn written_into(
+        &mut self,
+        holder: &Ty,
+        want: Option<&Ty>,
+        value: &Expr,
+        vt: &Ty,
+        set: bool,
+        at: usize,
+    ) {
         let fine = !has_any(holder)
             && want.is_some_and(|w| {
-                self.trusted(value)
-                    && if set {
-                        proves(vt, w)
-                    } else {
+                if set {
+                    self.proven_value(value, vt, w)
+                } else {
+                    self.trusted(value)
+                        &&
                         // `xs[i] += v`: the sum of two proven numbers or texts.
                         !matches!(strip_opt(w), Ty::Sized(_))
-                    }
+                }
             });
         if !fine {
-            self.unsafe_writes = true;
+            self.unsafe_at.push(at);
+        }
+    }
+
+    /// A call the checker resolved to `func`, one `impl`'s function, with
+    /// `receiver` as its `self` and `args` after it (`tys`: their types).
+    /// The function tests none of them once its guards are out, and takes
+    /// `self` to be what the `impl` is for: a receiver or an argument that
+    /// is not proven is tested here, where the call is written. `call` is
+    /// a method call and its type: its value is what the function declares.
+    #[allow(clippy::too_many_arguments)]
+    fn impl_call(
+        &mut self,
+        func: &str,
+        method: &str,
+        receiver: &Expr,
+        rt: &Ty,
+        safe: bool,
+        args: &[Expr],
+        tys: &[Ty],
+        call: Option<(Span, &Ty)>,
+    ) {
+        if !self.impl_open.contains(func) {
+            return;
+        }
+        let (Some(sig), Some(for_ty)) = (
+            self.fn_named(func).cloned(),
+            self.impl_self.get(func).cloned(),
+        ) else {
+            return;
+        };
+        // `recv?.m()` calls nothing on null.
+        let want = if safe { opt(for_ty) } else { for_ty };
+        if !self.proven_value(receiver, rt, &want) {
+            let checked = crate::lower::ty::checks(&want)
+                && self.interpolating == 0
+                && self.check_at(receiver, &want, &format!("{method}: self"), true);
+            if !checked {
+                // No test can be written here, and the function has none
+                // of `self`: the program keeps every check.
+                self.unsafe_writes = true;
+            }
+        }
+        let params: Vec<&types::Param> = sig.params.iter().filter(|p| p.name != "self").collect();
+        if params.len() != args.len() || tys.len() != args.len() {
+            self.blocked.insert(func.to_string());
+            return;
+        }
+        for (i, a) in args.iter().enumerate() {
+            let Some(want) = params[i].ty.as_ref() else {
+                continue;
+            };
+            if !crate::lower::ty::checks(want) || self.proven_value(a, &tys[i], want) {
+                continue;
+            }
+            let what = format!("{method}: {}", params[i].name);
+            if self.interpolating > 0 || !self.check_at(a, want, &what, true) {
+                // Inside a string no test can be written: the function
+                // keeps its guards.
+                self.blocked.insert(func.to_string());
+            }
+        }
+        if let Some((span, t)) = call {
+            if sig.ret.as_ref().is_some_and(|r| proves(r, &strip_opt(t))) {
+                self.static_ret.insert((span.start, span.end));
+            }
         }
     }
 
     /// A function with guards is named here.
     fn fn_use(&mut self, name: &str, at: &Expr, unchecked: bool) {
-        if unchecked && self.interpolating > 0 {
-            // Inside a string no edit can be made: the function keeps its
+        if unchecked && (self.interpolating > 0 || self.unsure(name)) {
+            // Inside a string no edit can be made, and what is named here may
+            // be another thing's name when this runs: the function keeps its
             // guards.
             self.blocked.insert(name.to_string());
         }
@@ -1230,14 +1660,15 @@ impl<'a> Ck<'a> {
     /// The guards at the head of `f`, one a typed parameter: they can move
     /// to a door (`__cg_door_f`), leaving `f` itself with none.
     fn open_fn(&mut self, f: &FnDecl, sig: Option<&types::FnSig>) {
-        if f.name.starts_with("_cg_") {
-            // A method of an `impl` is reached through a table too.
+        if f.name.starts_with("_cg_") && !self.impl_open.contains(&f.name) {
+            // What the lowering wrote, and an `impl` over a type parameter.
             return;
         }
         let Some(sig) = sig else {
             return;
         };
         let (mut drops, mut audits, mut guards) = (Vec::new(), Vec::new(), Vec::new());
+        let mut wants = Vec::new();
         for s in f.body.stmts.iter() {
             let Some(g) = guard_of(s) else { break };
             if !f.params.contains(&g.var) {
@@ -1251,6 +1682,7 @@ impl<'a> Ck<'a> {
             guards.push(crate::lower::guard_with(
                 &g.var, &g.want, &g.what, self.quick,
             ));
+            wants.push((g.var.clone(), g.want.clone()));
             self.param_guards.insert(g.span.start);
         }
         if drops.is_empty() {
@@ -1266,6 +1698,7 @@ impl<'a> Ck<'a> {
                 drops,
                 audits,
                 guards,
+                wants,
                 params: f.params.iter().cloned().collect(),
                 public: sig.public,
             },
@@ -1297,7 +1730,8 @@ impl<'a> Ck<'a> {
             ExprKind::Map(entries) => entries.is_empty(),
             _ => false,
         } && matches!(strip_opt(&g.want), Ty::List(_) | Ty::Map(_));
-        if !empty && (!trusted || !proves(&found, &g.want)) {
+        let given = self.unwrap_check(value).map(|(i, _)| i).unwrap_or(value);
+        if !empty && (!trusted || !self.proves_value(given, &found, &g.want)) {
             return;
         }
         let snuff = match ss.get(i + 1) {
@@ -1386,9 +1820,65 @@ impl<'a> Ck<'a> {
                 }
             });
         }
+        // Where an `impl`'s function is called, what its signature says is
+        // tested: the guards taken out of it have to be those and no more.
+        let odd: Vec<String> = self
+            .open_fns
+            .iter()
+            .filter(|(n, f)| {
+                self.impl_open.contains(*n)
+                    && !self.fn_named(n).is_some_and(|s| {
+                        f.wants.iter().all(|(v, w)| {
+                            s.params.iter().any(|p| {
+                                p.name == *v && p.ty.as_ref().is_some_and(|t| proves(t, w))
+                            })
+                        })
+                    })
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        self.blocked.extend(odd);
         let mut uses = std::mem::take(&mut self.fn_uses);
         uses.extend(generated.into_iter().map(|(n, s, e)| (n, s, e, true)));
         let mut needs: HashSet<String> = HashSet::new();
+        // A dispatcher beside a statement hands on what it was given: it
+        // calls the doors. Its text with the functions themselves stays for
+        // a program that keeps every check.
+        for d in std::mem::take(&mut self.dispatchers) {
+            let arms = crate::lower::dispatch_arms(self.prog, &d.iface, &d.method);
+            let opened = |f: &String| self.open_fns.contains_key(f) && !self.blocked.contains(f);
+            if !arms.iter().any(|(_, f)| opened(f)) {
+                continue;
+            }
+            let mut lines = String::new();
+            for (test, f) in &arms {
+                let call = if opened(f) {
+                    needs.insert(f.clone());
+                    format!("__cg_door_{f}")
+                } else {
+                    f.clone()
+                };
+                lines.push_str(&format!("if {test} {{ snuff {call}(self{}) }}; ", d.list));
+            }
+            let Some(Resolution::Insert { at, .. }) = self.resolutions.get(d.slot) else {
+                continue;
+            };
+            let through = Resolution::Insert {
+                at: *at,
+                text: format!(
+                    "; pull {}(self{}) {{ {lines}snuff self.{}({}) }}",
+                    d.name, d.list, d.method, d.plain
+                ),
+            };
+            let nothing = Resolution::Insert {
+                at: *at,
+                text: String::new(),
+            };
+            let kept = std::mem::replace(&mut self.resolutions[d.slot], nothing);
+            self.kept.push(kept);
+            self.audit.push(through.clone());
+            self.elide.push(through);
+        }
         for (name, start, end, unchecked) in uses {
             if !unchecked || !self.open_fns.contains_key(&name) || self.blocked.contains(&name) {
                 continue;
@@ -1491,7 +1981,7 @@ impl<'a> Ck<'a> {
         if self.find_var(n).is_some() {
             return found.clone();
         }
-        let Some(sig) = self.fns.get(n) else {
+        let Some(sig) = self.fn_named(n) else {
             return found.clone();
         };
         let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
@@ -1832,11 +2322,91 @@ impl<'a> Ck<'a> {
 
     // ------------------------------------------------------ scopes
 
+    /// The variable a name means here: the nearest one around, unless a
+    /// function of the name is written nearer.
     fn find_var(&self, n: &str) -> Option<&Var> {
-        self.scopes.iter().rev().find_map(|s| s.get(n))
+        self.scope_of(n).and_then(|at| self.scopes[at].get(n))
+    }
+
+    /// The scope that holds the variable a name means here.
+    fn scope_of(&self, n: &str) -> Option<usize> {
+        let mut blocks = self.blocks.iter().rev().peekable();
+        for at in (0..self.scopes.len()).rev() {
+            if self.scopes[at].contains_key(n) {
+                return Some(at);
+            }
+            while let Some(b) = blocks.next_if(|b| b.scope >= at) {
+                if b.scope == at && b.pulls.contains_key(n) {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// The signature of the function a name means here, where it means no
+    /// variable: the function written in the nearest block around, whatever
+    /// else in the file is called so.
+    fn fn_named(&self, n: &str) -> Option<&types::FnSig> {
+        let at = self.blocks.iter().rev().find_map(|b| b.pulls.get(n));
+        at.and_then(|at| self.prog.fns.get(at))
+            .or_else(|| self.fns.get(n))
+    }
+
+    /// Can a name mean something else when this line runs? What a function
+    /// reads from the blocks around it is what they hold when it is called.
+    /// One of them can bring the name further down than the function is
+    /// written, and a `pull` can be called before a line above it has run.
+    /// Until then the name is what it was outside: the static type is that
+    /// of the one the checker sees, and nothing is proven by it.
+    fn unsure(&self, n: &str) -> bool {
+        let at = self.scope_of(n);
+        if at.is_some_and(|at| at >= self.own_from) {
+            return false;
+        }
+        let function = self
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.pulls.contains_key(n))
+            .map(|b| b.scope);
+        let nearest = at.max(function);
+        let further_down = |b: &Names| {
+            b.scope < self.own_from
+                && b.coming.contains(n)
+                && nearest.is_none_or(|at| b.scope >= at)
+        };
+        let early = at.is_some_and(|at| at < self.pull_from && self.scopes[at][n].hides);
+        early || self.blocks.iter().any(further_down)
+    }
+
+    /// Is a name one of cig's own here, a built-in's or a module's, and
+    /// nothing of the file's?
+    fn is_cigs(&self, n: &str) -> bool {
+        self.find_var(n).is_none() && self.fn_named(n).is_none() && !self.unsure(n)
+    }
+
+    /// What a function reads around it: `own_from` and, for a `pull`,
+    /// `pull_from` start at the scope pushed next.
+    fn enter_function(&mut self, is_pull: bool) -> (usize, usize) {
+        let before = (self.own_from, self.pull_from);
+        self.own_from = self.scopes.len();
+        if is_pull {
+            self.pull_from = self.scopes.len();
+        }
+        before
+    }
+
+    fn leave_function(&mut self, before: (usize, usize)) {
+        (self.own_from, self.pull_from) = before;
     }
 
     fn define(&mut self, n: &str, ty: Ty, mutable: bool, annotated: bool) {
+        let hides = self.find_var(n).is_some()
+            || self.fn_named(n).is_some()
+            || stdlib::is_module(n)
+            || stdlib::function(None, n).is_some();
+        self.versions += 1;
         if let Some(s) = self.scopes.last_mut() {
             s.insert(
                 n.to_string(),
@@ -1850,6 +2420,9 @@ impl<'a> Ck<'a> {
                     narrowed: false,
                     stick_of: None,
                     proven: true,
+                    hides,
+                    version: self.versions,
+                    rem: None,
                 },
             );
         }
@@ -2219,12 +2792,73 @@ impl<'a> Ck<'a> {
     /// A `stick` is never assigned, so what a check found about one stays.
     fn reset_narrowing(&mut self, names: &HashSet<String>) {
         for n in names {
+            // It may hold another value from here on.
+            self.versions += 1;
+            let version = self.versions;
             self.set_all(n, |v| {
                 if v.mutable {
-                    v.ty = v.declared.clone()
+                    v.ty = v.declared.clone();
+                    v.version = version;
                 }
             });
         }
+    }
+
+    /// The name `n` is assigned: it holds another value from here on.
+    fn bump(&mut self, n: &str) {
+        self.versions += 1;
+        let version = self.versions;
+        self.set_all(n, |v| v.version = version);
+    }
+
+    /// `(a - a % d) / d`, with the remainder written there or taken into a
+    /// `stick` while `a` and `d` held what they hold now: the difference is
+    /// a multiple of `d`, so the division is exact and gives an `Int`.
+    fn divides(&self, l: &Expr, r: &Expr) -> bool {
+        let (
+            ExprKind::Binary {
+                op: BinOp::Sub,
+                lhs,
+                rhs: rest,
+            },
+            ExprKind::Ident(d),
+        ) = (&l.kind, &r.kind)
+        else {
+            return false;
+        };
+        let ExprKind::Ident(a) = &lhs.kind else {
+            return false;
+        };
+        match &rest.kind {
+            ExprKind::Binary {
+                op: BinOp::Rem,
+                lhs: x,
+                rhs: y,
+            } => matches!((&x.kind, &y.kind),
+                (ExprKind::Ident(x), ExprKind::Ident(y)) if x == a && y == d),
+            ExprKind::Ident(low) => {
+                let (Some(lv), Some(av), Some(dv)) =
+                    (self.find_var(low), self.find_var(a), self.find_var(d))
+                else {
+                    return false;
+                };
+                lv.rem.as_ref().is_some_and(|(x, xv, y, yv)| {
+                    x == a && y == d && *xv == av.version && *yv == dv.version
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Is the value of `e` proven to be a `want`: an empty list or map
+    /// written out, or a proven value whose type or shape proves it?
+    fn proven_value(&self, e: &Expr, found: &Ty, want: &Ty) -> bool {
+        let empty = match &e.kind {
+            ExprKind::List(items) => items.is_empty(),
+            ExprKind::Map(entries) => entries.is_empty(),
+            _ => false,
+        } && matches!(strip_opt(want), Ty::List(_) | Ty::Map(_));
+        empty || (self.trusted(e) && self.proves_value(e, found, want))
     }
 
     /// The type each name that can be assigned has at this point, scope by
@@ -2364,6 +2998,31 @@ impl<'a> Ck<'a> {
     }
 
     fn stmts(&mut self, ss: &[Stmt]) {
+        let mut names = Names {
+            scope: self.scopes.len().saturating_sub(1),
+            coming: HashSet::new(),
+            pulls: HashMap::new(),
+        };
+        for s in ss {
+            match s {
+                Stmt::Declare { name, .. } => {
+                    names.coming.insert(name.clone());
+                }
+                Stmt::Chain(c) => {
+                    names.coming.insert(c.name.clone());
+                }
+                Stmt::Pull(f) => {
+                    names.pulls.insert(f.name.clone(), f.span.start);
+                }
+                _ => {}
+            }
+        }
+        self.blocks.push(names);
+        self.stmts_in_order(ss);
+        self.blocks.pop();
+    }
+
+    fn stmts_in_order(&mut self, ss: &[Stmt]) {
         let mut i = 0;
         while i < ss.len() {
             let arms = ss[i..].iter().take_while(|s| is_match_arm(s)).count();
@@ -2373,6 +3032,14 @@ impl<'a> Ck<'a> {
             } else {
                 let guard = guard_of(&ss[i]);
                 self.stmt(&ss[i]);
+                let brought = match &ss[i] {
+                    Stmt::Declare { name, .. } => Some(name),
+                    Stmt::Chain(c) => Some(&c.name),
+                    _ => None,
+                };
+                if let (Some(name), Some(b)) = (brought, self.blocks.last_mut()) {
+                    b.coming.remove(name);
+                }
                 if let Some(g) = guard {
                     self.guard_decision(ss, i, &g);
                 }
@@ -2569,6 +3236,31 @@ impl<'a> Ck<'a> {
                 if !annotated && (!trusted || self.doubted.contains(&span.start)) {
                     self.doubt(name);
                 }
+                self.know_name(
+                    if *mutable {
+                        known::Name::Roll { at: span.start }
+                    } else {
+                        known::Name::Stick { at: span.start }
+                    },
+                    name,
+                );
+                if !*mutable {
+                    // `stick low = v % BASE`: what `(v - low) / BASE` needs.
+                    if let ExprKind::Binary {
+                        op: BinOp::Rem,
+                        lhs,
+                        rhs,
+                    } = &given.kind
+                    {
+                        if let (ExprKind::Ident(a), ExprKind::Ident(d)) = (&lhs.kind, &rhs.kind) {
+                            let of = self
+                                .find_var(a)
+                                .zip(self.find_var(d))
+                                .map(|(x, y)| (a.clone(), x.version, d.clone(), y.version));
+                            self.set_all(name, move |v| v.rem = of.clone());
+                        }
+                    }
+                }
                 if let (false, Some(v)) = (*mutable, folded) {
                     self.set_const(name, v);
                 }
@@ -2584,6 +3276,7 @@ impl<'a> Ck<'a> {
                 for e in &c.steps {
                     self.infer(e);
                 }
+                self.define(&c.name, Ty::Any, false, false);
             }
             Stmt::Pack(p) => {
                 for e in &p.roots {
@@ -2759,6 +3452,8 @@ impl<'a> Ck<'a> {
                 let it = self.infer(iter);
                 self.must_be_value(iter, &it, "it is looped over", iter.span);
                 let keyed = self.keyed_iter(iter, &strip_opt(&it));
+                // No check at run time sees into a set or a keyed map.
+                let unseen = keyed.is_some();
                 let el = match strip_opt(&it) {
                     _ if keyed.is_some() => keyed.unwrap_or(Ty::Any),
                     Ty::List(t) | Ty::ListView(t) => *t,
@@ -2768,7 +3463,7 @@ impl<'a> Ck<'a> {
                 };
                 self.scopes.push(HashMap::new());
                 self.define(var, el.clone(), true, false);
-                if !self.trusted(iter) {
+                if unseen || !self.trusted(iter) {
                     self.doubt(var);
                 }
                 if self.d2_applies() {
@@ -2784,6 +3479,7 @@ impl<'a> Ck<'a> {
                         self.parts.insert(span.start, r);
                     }
                 }
+                self.know_name(known::Name::Loop { at: s.span().start }, var);
                 self.block(body);
                 self.scopes.pop();
                 self.reset_narrowing(&writes);
@@ -2879,6 +3575,7 @@ impl<'a> Ck<'a> {
         self.reset_narrowing(&late);
         self.fn_assigned.push(assigned_deep(&f.body.stmts));
         self.open_fn(f, sig.as_ref());
+        let around = self.enter_function(true);
         self.scopes.push(HashMap::new());
         self.enter_bounds(sig.as_ref());
         for (i, pn) in f.params.iter().enumerate() {
@@ -2892,7 +3589,19 @@ impl<'a> Ck<'a> {
                 None
             };
             let annotated = declared.is_some();
+            let sized = matches!(self_ty, Some(Ty::Sized(_)));
             self.define(pn, declared.or(self_ty).unwrap_or(Ty::Any), true, annotated);
+            self.know_name(
+                known::Name::Param {
+                    function: f.span.start,
+                    index: i,
+                },
+                pn,
+            );
+            if sized {
+                // A dispatcher picks the `impl` for any whole number.
+                self.doubt(pn);
+            }
         }
         let shown = sig
             .as_ref()
@@ -2919,6 +3628,7 @@ impl<'a> Ck<'a> {
         self.ctx.pop();
         self.bounds.pop();
         self.scopes.pop();
+        self.leave_function(around);
         self.fn_assigned.pop();
         self.set_flow(&outside);
     }
@@ -2994,6 +3704,10 @@ impl<'a> Ck<'a> {
         self.copy_out(value, &vt);
         match target {
             AssignTarget::Var(n, _) => {
+                if self.unsure(n) {
+                    // Which of the two names of `n` this sets is not known.
+                    self.unsafe_at.push(span.start);
+                }
                 let Some(var) = self.find_var(n).cloned() else {
                     return;
                 };
@@ -3058,15 +3772,32 @@ impl<'a> Ck<'a> {
                     // the checker cannot see, or a sized number's arithmetic,
                     // is checked as the statement ends.
                     let unseen = op == AssignOp::Set && matches!(vt, Ty::Any);
-                    if matches!(d, Ty::Sized(_)) || (unseen && crate::lower::ty::checks(&d)) {
+                    let proven = if op == AssignOp::Set {
+                        self.proven_value(value, &vt, &d)
+                    } else {
+                        self.trusted(value)
+                    };
+                    let checked = crate::lower::ty::checks(&d);
+                    if matches!(d, Ty::Sized(_)) || (unseen && checked && !proven) {
                         let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
                         self.resolutions.push(Resolution::Insert {
                             at: value.span.end,
                             text,
                         });
-                    } else if crate::lower::ty::checks(&d)
-                        && !(self.trusted(value) && (op != AssignOp::Set || proves(&vt, &d)))
-                    {
+                    } else if unseen && checked {
+                        // An `Any` by its type, and proven by its shape
+                        // (`(v - low) / BASE`): the check is written only
+                        // where every check stays, and the audit keeps it.
+                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
+                        self.audit.push(Resolution::Insert {
+                            at: value.span.end,
+                            text: text.replace("_cg_why(", "_cg_left_out("),
+                        });
+                        self.kept.push(Resolution::Insert {
+                            at: value.span.end,
+                            text,
+                        });
+                    } else if checked && !proven {
                         // Not an `Any`, and not proven either: the name
                         // stays proven by a check that goes in with the
                         // edits that take the other checks out.
@@ -3100,7 +3831,7 @@ impl<'a> Ck<'a> {
                         if var.decl != 0 {
                             self.doubts.insert(var.decl);
                         } else {
-                            self.unsafe_writes = true;
+                            self.unsafe_at.push(value.span.start);
                         }
                     }
                     let w = join(&var.declared, &new);
@@ -3123,6 +3854,7 @@ impl<'a> Ck<'a> {
                 if op == AssignOp::Set {
                     self.note_part(span.start, value, &vt);
                 }
+                self.bump(n);
             }
             AssignTarget::Index { object, index } => {
                 let ot = self.infer(object);
@@ -3152,7 +3884,14 @@ impl<'a> Ck<'a> {
                         Ty::List(el) | Ty::Map(el) => Some((**el).clone()),
                         _ => None,
                     };
-                    self.written_into(&holder, want.as_ref(), value, &vt, op == AssignOp::Set);
+                    self.written_into(
+                        &holder,
+                        want.as_ref(),
+                        value,
+                        &vt,
+                        op == AssignOp::Set,
+                        object.span.start,
+                    );
                 }
                 if op == AssignOp::Set {
                     if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
@@ -3209,7 +3948,14 @@ impl<'a> Ck<'a> {
                             .map(|(_, t)| t.clone()),
                         _ => None,
                     };
-                    self.written_into(&holder, want.as_ref(), value, &vt, op == AssignOp::Set);
+                    self.written_into(
+                        &holder,
+                        want.as_ref(),
+                        value,
+                        &vt,
+                        op == AssignOp::Set,
+                        object.span.start,
+                    );
                 }
                 if let (Ty::Map(el), AssignOp::Set) = (strip_opt(&ot), op) {
                     // `m.k = v` sets a key of a map.
@@ -3266,7 +4012,7 @@ impl<'a> Ck<'a> {
         if let Some(v) = self.find_var(n) {
             return v.ty.clone();
         }
-        match self.fns.get(n) {
+        match self.fn_named(n) {
             Some(s) if s.generics.is_empty() => Ty::Fn(
                 s.params
                     .iter()
@@ -3278,7 +4024,15 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// The type of `e`, kept for a compiler where it is returned
+    /// ([`known`]).
     fn infer(&mut self, e: &Expr) -> Ty {
+        let t = self.infer_expr(e);
+        self.know_expr(e.span.start, e.span.end, &t);
+        t
+    }
+
+    fn infer_expr(&mut self, e: &Expr) -> Ty {
         match &e.kind {
             ExprKind::Null => Ty::Null,
             ExprKind::Bool(_) => Ty::Bool,
@@ -3295,7 +4049,7 @@ impl<'a> Ck<'a> {
                 Ty::Text
             }
             ExprKind::Ident(n) => {
-                if self.find_var(n).is_none() && self.fns.contains_key(n) {
+                if self.find_var(n).is_none() && self.fn_named(n).is_some() {
                     // A function named as a value: whoever calls it may hand
                     // it anything, so what is named is its door.
                     self.fn_use(n, e, true);
@@ -3404,7 +4158,7 @@ impl<'a> Ck<'a> {
                     )
                 {
                     // `x into xs` adds to a list without a check of `x`.
-                    self.unsafe_writes = true;
+                    self.unsafe_at.push(args[1].span.start);
                 }
                 let t = self.call(callee, args, e.span);
                 // After the call's own check, so a value of the wrong type
@@ -3479,6 +4233,7 @@ impl<'a> Ck<'a> {
                 let outside = self.flow();
                 let late = self.late_writes();
                 self.reset_narrowing(&late);
+                let around = self.enter_function(false);
                 self.scopes.push(HashMap::new());
                 let mut ptys = vec![];
                 for (i, p) in params.iter().enumerate() {
@@ -3491,6 +4246,13 @@ impl<'a> Ck<'a> {
                     self.define(p, t, true, annotated);
                     // Whoever calls the function value hands it this.
                     self.doubt(p);
+                    self.know_name(
+                        known::Name::Param {
+                            function: e.span.start,
+                            index: i,
+                        },
+                        p,
+                    );
                 }
                 let ret = match body {
                     LambdaBody::Expr(x) => {
@@ -3519,16 +4281,31 @@ impl<'a> Ck<'a> {
                     }
                 };
                 self.scopes.pop();
+                self.leave_function(around);
                 self.set_flow(&outside);
                 Ty::Fn(ptys, Box::new(ret))
             }
             ExprKind::Pipe { lhs, rhs } => {
                 self.infer(lhs);
-                // `a >> f(b)` calls `f(a, b)`: arity is not checked here.
+                // `a >> f(b)` calls `f(a, b)`: neither the arguments nor how
+                // many there are is checked here, so `f` is its door, and a
+                // method of a value may put anything into it.
                 match &rhs.kind {
-                    ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => {
+                    ExprKind::Call { callee, args } => {
+                        self.infer(callee);
                         for a in args {
                             self.infer(a);
+                        }
+                    }
+                    ExprKind::Method { receiver, args, .. } => {
+                        self.infer(receiver);
+                        for a in args {
+                            self.infer(a);
+                        }
+                        let of_a_module = matches!(&receiver.kind, ExprKind::Ident(m)
+                            if self.is_cigs(m) && stdlib::is_module(m));
+                        if !of_a_module {
+                            self.unsafe_at.push(rhs.span.start);
                         }
                     }
                     _ => {
@@ -3599,6 +4376,17 @@ impl<'a> Ck<'a> {
                 self.must_be_value(lhs, &l, "it is used in arithmetic", lhs.span);
                 self.must_be_value(rhs, &r, "it is used in arithmetic", rhs.span);
                 self.operator_fits(op, &l, &r, Self::across(lhs, rhs));
+                // A `Float` with a number is a `Float`, also where the
+                // number is what `/` gave two `Int`s, which no type says.
+                let number = |t: &Ty, k: Option<Num>| match (t, k) {
+                    (Ty::Any, Some(_)) => Ty::Float,
+                    _ => t.clone(),
+                };
+                let (l, r) = match (&l, &r) {
+                    (Ty::Float, Ty::Any) => (l.clone(), number(&r, self.num_kind(rhs))),
+                    (Ty::Any, Ty::Float) => (number(&l, self.num_kind(lhs)), r.clone()),
+                    _ => (l, r),
+                };
                 if matches!(op, BinOp::Div | BinOp::Rem) {
                     self.check_divisor(&l, rhs, op.symbol());
                 }
@@ -3789,10 +4577,10 @@ impl<'a> Ck<'a> {
             if let Some(p) = params.get(i).or(rest) {
                 let held = matches!(p, Ty::Param(g) if preset.contains_key(g));
                 let p = subst(p, gens, &binds);
-                if held && !(self.trusted(&args[i]) && proves(t, &p)) {
+                if held && !self.proven_value(&args[i], t, &p) {
                     // `xs.push(v)` with a `v` that is not proven to be what
                     // the list holds.
-                    self.unsafe_writes = true;
+                    self.unsafe_at.push(args[i].span.start);
                 }
                 if held && !fits_d(t, &p, fresh_depth(&args[i])) && self.widen_soft(&soft, t) {
                     continue;
@@ -3912,7 +4700,7 @@ impl<'a> Ck<'a> {
                 if let Some(t) = self.enum_ctor(name, args, span) {
                     return t;
                 }
-                if let Some(s) = self.fns.get(name).cloned() {
+                if let Some(s) = self.fn_named(name).cloned() {
                     let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
                     let params = Self::sig_params(&s);
                     let ret = s.ret.clone().unwrap_or(Ty::Any);
@@ -3941,7 +4729,7 @@ impl<'a> Ck<'a> {
                             // here once the function has no guards of its own.
                             let later = !needs_check(at, want)
                                 && crate::lower::ty::checks(want)
-                                && !(self.trusted(a) && proves(at, want));
+                                && !self.proven_value(a, at, want);
                             if !later && !needs_check(at, want) {
                                 continue;
                             }
@@ -4086,7 +4874,7 @@ impl<'a> Ck<'a> {
         {
             if let ExprKind::Call { callee, .. } = &x.kind {
                 if let ExprKind::Ident(n) = &callee.kind {
-                    if let Some(s) = self.fns.get(n) {
+                    if let Some(s) = self.fn_named(n) {
                         if s.coughs.len() == 1 {
                             err = s.coughs[0].clone();
                         }
@@ -4406,6 +5194,7 @@ impl<'a> Ck<'a> {
     fn record_ctor(&mut self, rd: &types::RecordDecl, args: &[Expr], span: Span) -> Ty {
         let gens = rd.generics.clone();
         let mut binds = HashMap::new();
+        let said = self.diags.len();
         if let (1, Some(ExprKind::Map(entries))) = (args.len(), args.first().map(|a| &a.kind)) {
             let mut dynamic = false;
             let mut given: Vec<&str> = vec![];
@@ -4459,6 +5248,50 @@ impl<'a> Ck<'a> {
                 }
             }
             let _ = given;
+            // A record written out with every field, in the record's order,
+            // is the map `_cg_record` makes of it, one key after another: as
+            // a map written out it has one shape wherever it is made. A
+            // field that is not proven is checked where it is given, by the
+            // words `_cg_record` would have used. Anything else (a field
+            // left to its default, another order, type parameters) goes
+            // through the constructor as before.
+            let whole = !dynamic
+                && gens.is_empty()
+                && !vals.is_empty()
+                && vals.len() == rd.fields.len()
+                && vals
+                    .iter()
+                    .zip(&rd.fields)
+                    .all(|((n, _, _), (f, _))| n == f)
+                && self.diags.len() == said
+                && self.interpolating == 0;
+            if whole {
+                let open: Vec<(&Expr, Ty, String)> = vals
+                    .iter()
+                    .zip(&rd.fields)
+                    .filter(|((_, t, v), (_, want))| {
+                        crate::lower::ty::checks(want)
+                            && !needs_check(t, want)
+                            && !self.proven_value(v, t, want)
+                    })
+                    .map(|((n, _, v), (_, want))| (*v, want.clone(), format!("{}.{n}", rd.name)))
+                    .collect();
+                if open.is_empty() || self.stmt_end.is_some() {
+                    for (v, want, what) in open {
+                        self.check_at(v, &want, &what, true);
+                    }
+                    self.elide.push(Resolution::Rename {
+                        start: span.start,
+                        end: args[0].span.start + 1,
+                        text: format!("{{__record: \"{}\", ", rd.name),
+                    });
+                    self.elide.push(Resolution::Rename {
+                        start: span.end - 1,
+                        end: span.end,
+                        text: String::new(),
+                    });
+                }
+            }
         } else {
             for a in args {
                 self.infer(a);
@@ -4556,9 +5389,23 @@ impl<'a> Ck<'a> {
         };
         let lines = crate::lower::dispatch_lines(prog, iface, name, &list);
         let plain = params.join(", ");
-        let func = self
+        let slot = self.resolutions.len();
+        let func = match self
             .local(|n| format!("pull {n}(self{list}) {{ {lines}snuff self.{name}({plain}) }}"))
-            .unwrap_or_else(|| format!("_cg_dispatch_{iface}_{name}"));
+        {
+            Some(local) => {
+                self.dispatchers.push(Dispatcher {
+                    slot,
+                    name: local.clone(),
+                    iface: iface.to_string(),
+                    method: name.to_string(),
+                    list: list.clone(),
+                    plain: plain.clone(),
+                });
+                local
+            }
+            None => format!("_cg_dispatch_{iface}_{name}"),
+        };
         self.resolutions.push(Resolution::Method {
             recv_start: receiver.span.start,
             recv_end: receiver.span.end,
@@ -4612,7 +5459,7 @@ impl<'a> Ck<'a> {
         let rt = self.infer(receiver);
         if crate::effects::MUTATORS.contains(&name) && has_any(&strip_opt(&rt)) {
             // A write through an `Any`, or into a list of `Any`.
-            self.unsafe_writes = true;
+            self.unsafe_at.push(receiver.span.start);
         }
         if !safe {
             self.must_be_value(receiver, &rt, &format!("`.{name}` is called on it"), span);
@@ -4813,7 +5660,7 @@ impl<'a> Ck<'a> {
                             .map(|p| subst(&p.ty.clone().unwrap_or(Ty::Any), &selfs, &sb))
                             .collect();
                         let ret = subst(&m.ret.clone().unwrap_or(Ty::Any), &selfs, &sb);
-                        self.apply(
+                        let t = self.apply(
                             name,
                             &[],
                             &params,
@@ -4823,7 +5670,19 @@ impl<'a> Ck<'a> {
                             args,
                             span,
                             HashMap::new(),
-                        )
+                        );
+                        let tys = std::mem::take(&mut self.last_args);
+                        self.impl_call(
+                            &func,
+                            name,
+                            receiver,
+                            &rt,
+                            safe,
+                            args,
+                            &tys,
+                            Some((span, &t)),
+                        );
+                        t
                     }
                     None => {
                         for a in args {

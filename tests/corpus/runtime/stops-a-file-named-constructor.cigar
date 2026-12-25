@@ -1,0 +1,7 @@
+strength medium
+# A file named constructor: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+pull make(v: Any) -> P { snuff P { a: v } }
+stick p = make("t")
+exhale type_of(p.a)

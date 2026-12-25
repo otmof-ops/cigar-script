@@ -134,6 +134,10 @@ pub struct Module {
     /// or a value it cannot see into a typed list), so the program that uses
     /// it keeps every run-time check.
     pub keeps_checks: bool,
+    /// Its body and declarations with the proven checks left out, for a
+    /// program that keeps none: the functions it exports are reached through
+    /// their doors.
+    pub open: Option<(String, String)>,
 }
 
 /// What an exported name is.
@@ -165,6 +169,14 @@ pub struct Options<'a> {
     /// Compiles a module (lower, type-check, resolve); `crate::check`
     /// supplies it.
     pub compile: &'a dyn Fn(&Path, &str, &str, &Options) -> Module,
+    /// The program is taken to keep to what the checker can follow: each
+    /// module gives its text with the proven checks left out, when it has
+    /// one. `crate::check` lowers the file again without this when the
+    /// program turns out to keep every check.
+    pub open: bool,
+    /// For the tests: a module's left-out checks are kept as ones that say
+    /// so (`crate::check::check_file_source_audit`).
+    pub audit: bool,
 }
 
 /// One pattern of a `match` arm.
@@ -1764,6 +1776,7 @@ impl<'a> L<'a> {
             used: false,
         });
         let depth = std::mem::take(&mut self.try_depth);
+        let place = self.e.reserve();
         let after = self.block(j);
         self.try_depth = depth;
         self.rets.pop();
@@ -1772,13 +1785,11 @@ impl<'a> L<'a> {
             // A `?` in the body throws the `Err` out through here: the
             // function catches it and gives it back as its result.
             let n = self.fresh();
-            self.e.open(self.sp(j).end, " try {");
-            self.e.close(
-                self.sp(after - 1).start,
-                format!(
-                    " }} ashtray __cg_p{n} {{ if _cg_is_prop(__cg_p{n}) {{ snuff __cg_p{n}.result }}; cough __cg_p{n} }} "
-                ),
+            let caught = format!(
+                " }} ashtray __cg_p{n} {{ if _cg_is_prop(__cg_p{n}) {{ snuff __cg_p{n}.result }}; cough __cg_p{n} }} "
             );
+            let (start, end) = (self.sp(j).end, self.sp(after - 1).start);
+            self.e.wrap(place, start, " try {", end, &caught);
         }
         after
     }
@@ -3759,6 +3770,8 @@ impl<'a> L<'a> {
                     stack,
                     modules: self.opts.modules,
                     compile: self.opts.compile,
+                    open: self.opts.open,
+                    audit: self.opts.audit,
                     name: shown.clone(),
                 };
                 let m = (self.opts.compile)(&path, &shown, &src, &sub);
@@ -3905,17 +3918,29 @@ impl<'a> L<'a> {
             rdescs.join(", ")
         ));
         for (fname, m) in self.opts.modules.borrow().iter() {
+            let (body, decls) = match &m.open {
+                Some((b, d)) if self.opts.open => (b, d),
+                _ => (&m.body, &m.decls),
+            };
             let exports: Vec<String> = m
                 .exports
                 .iter()
                 .filter(|(_, k)| matches!(k, Export::Function(_) | Export::Value))
-                .map(|(n, _)| format!("{n}: {n}"))
+                .map(|(n, _)| {
+                    // Whoever uses the module is not checked against the
+                    // function's signature here: what it gets is the door.
+                    if body.contains(&format!("pull __cg_door_{n}(")) {
+                        format!("{n}: __cg_door_{n}")
+                    } else {
+                        format!("{n}: {n}")
+                    }
+                })
                 .collect();
             text.push_str(&format!(
                 "pull {fname}() {{\n{}\nsnuff {{{}}}\n}}\n{}",
-                m.body,
+                body,
                 exports.join(", "),
-                m.decls
+                decls
             ));
         }
         text.push_str(PRELUDE_MARK);
@@ -4035,17 +4060,25 @@ pub fn type_test(t: &Ty, v: &str) -> String {
 /// that define it, called with `self` and `args` (already joined, with a
 /// leading ", " when there are any).
 pub fn dispatch_lines(prog: &Program, iface: &str, method: &str, args: &str) -> String {
-    let mut body = String::new();
-    for imp in prog
-        .impls
+    dispatch_arms(prog, iface, method)
+        .iter()
+        .map(|(test, f)| format!("if {test} {{ snuff {f}(self{args}) }}; "))
+        .collect()
+}
+
+/// The `impl`s that define `method` of `iface`: for each, the test that
+/// picks it for the value named `self`, and its function.
+pub fn dispatch_arms(prog: &Program, iface: &str, method: &str) -> Vec<(String, String)> {
+    prog.impls
         .iter()
         .filter(|i| i.interface == iface && i.methods.iter().any(|x| x.name == method))
-    {
-        let f = impl_fn_name(iface, &imp.for_ty, method);
-        let test = impls::impl_test(&imp.for_ty, "self");
-        body.push_str(&format!("if {test} {{ snuff {f}(self{args}) }}; "));
-    }
-    body
+        .map(|imp| {
+            (
+                impls::impl_test(&imp.for_ty, "self"),
+                impl_fn_name(iface, &imp.for_ty, method),
+            )
+        })
+        .collect()
 }
 
 /// Marks the start of a file's own lowered declarations (a comment, so cig

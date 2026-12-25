@@ -1,0 +1,6 @@
+strength medium
+# An operator, a side from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record V { x: Int }
+impl Add for V { pull add(self, other: V) -> V { snuff V { x: self.x + other.x } } }
+exhale type_of((V { x: 1 } + loose(5)).x)

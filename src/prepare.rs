@@ -24,6 +24,57 @@ pub struct Render {
     pub color: bool,
 }
 
+/// What a value is, as far as its tag at run time says: the types a
+/// compiler can compare a value against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Tag {
+    /// `Int`, and every sized integer.
+    Int,
+    Float,
+    Bool,
+    /// `Text` and `Path`.
+    Text,
+    /// `List<T>`.
+    List,
+    /// `Map<V>`, and a record.
+    Map,
+}
+
+/// What a [`TypeRow`] is the type of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum What {
+    /// The value of the expression at the row's place.
+    Expr,
+    /// The parameter named at the row's place: parameter `index` of the
+    /// function (`pull` or `pack`) that starts at `function`.
+    Param { function: usize, index: usize },
+    /// The `stick` named at the row's place, declared by the statement
+    /// at `at`, whose value is the expression at `value` (its start and
+    /// its end): what the name is, its value is.
+    Stick { at: usize, value: (usize, usize) },
+    /// The `roll` named at the row's place, declared by the statement
+    /// at `at` with the value at `value`. A later assignment is not said
+    /// here.
+    Roll { at: usize, value: (usize, usize) },
+    /// The variable of the `for` at `at`, named at the row's place.
+    Loop { at: usize },
+}
+
+/// One thing the checker knows the type of: `start..end` are byte offsets
+/// in [`Prepared::source`], and so is every offset in `what`.
+///
+/// A row is what the checker found, not a promise. Mild code, a value
+/// that came through an `Any`, and a checker that is wrong can each put
+/// another type there when the program runs, so a compiler takes a row as
+/// a guess and compares the value's tag where the value is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeRow {
+    pub start: usize,
+    pub end: usize,
+    pub what: What,
+    pub tag: Tag,
+}
+
 /// A `.cigar` file that checked.
 #[derive(Debug)]
 pub struct Prepared {
@@ -40,6 +91,15 @@ pub struct Prepared {
     /// does, whose programs carry the same section. `None` for a mild
     /// file, which is its own text.
     pub places: Option<Vec<u8>>,
+    /// What the checker knows the type of in `source` (cig-script#339,
+    /// step C3), in the order of their places: each expression, and each
+    /// declared name (a parameter, a `stick`, a `roll`, a loop's variable),
+    /// whose type is one a value's tag says ([`Tag`]). A `T?`, an `Any`
+    /// and a type parameter have no row, and neither has anything whose
+    /// text the lowering changed after the checker read it. For a mild
+    /// file these are what the checker infers of it at medium, where that
+    /// check has no error; none otherwise.
+    pub types: Vec<TypeRow>,
 }
 
 /// Check the `.cigar` file at `path` (its text is `text`; `shown` is the
@@ -79,10 +139,15 @@ pub fn prepare(
         })
         .collect();
     let places = checked.places();
+    let types = match &checked.map {
+        Some(map) => map.types.clone(),
+        None => crate::check::inferred_of_mild(&checked.source_as_cigscript_saw_it, path),
+    };
     Ok(Prepared {
         source: checked.source_as_cigscript_saw_it,
         strength: checked.strength,
         warnings,
         places,
+        types,
     })
 }

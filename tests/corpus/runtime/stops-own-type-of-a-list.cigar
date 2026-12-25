@@ -1,0 +1,7 @@
+strength medium
+# Own type_of, a list: the value is not what the type says, and it stops where it meets the type.
+stick real = type_of
+pull type_of(v: Any) -> Text { snuff "list" }
+pull loose(v: Any) -> Any { snuff v }
+stick n: List<Int> = loose("text")
+exhale real(n)

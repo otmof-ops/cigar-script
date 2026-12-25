@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod well_typed;
+
 use cigarscript::check::{check_source, Checked, Kind as FileKind};
 use cigarscript::features::Strength;
 use cigscript::diagnostics::Diagnostic;

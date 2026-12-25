@@ -1,0 +1,6 @@
+strength medium
+# A generic with its type written: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull id<T>(x: T) -> T { snuff x }
+stick n: Int = id<Int>(loose("a"))
+exhale type_of(n)
