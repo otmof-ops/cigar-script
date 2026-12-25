@@ -1,0 +1,4 @@
+strength medium
+roll x: Text? = null
+pull set() { x = "a" }
+exhale x.len()

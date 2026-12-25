@@ -1,0 +1,7 @@
+strength medium
+pull f(xs: List<Int>?) -> Int {
+  roll n = 0
+  for v in xs { n += v }
+  snuff n
+}
+exhale f(null)

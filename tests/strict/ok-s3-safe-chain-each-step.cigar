@@ -1,0 +1,4 @@
+strength medium
+record R { name: Text }
+pull f(r: R?) -> Int? { snuff r?.name?.len() }
+exhale f(null) ?? 0

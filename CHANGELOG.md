@@ -8,6 +8,30 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Null checks follow every path, and a function gives what it declares
+  (#22, S3 and S4).** Found beside the two holes the issue names, each a
+  program that checked and then stopped with a null or a type error:
+  - what an assignment or a check found about a `T?` is now joined where
+    paths meet (`if c { x = "a" }` leaves `x` a `Text?`), at a loop's next
+    turn and its end, and in an `ashtray`; the body of a `pull` or a `pack`
+    no longer takes a check from where it is written on a name that is
+    assigned elsewhere;
+  - `<`, `<=`, `>`, `>=`, `x += 1`, a `for` over it, a list index and an end
+    of a range need a value that is not null (`E1209`), and `x?.f.g` needs
+    `x?.f?.g`, because cig's `?.` gives `null` and goes on;
+  - a name a `match` arm binds (`v => ...`) has the type of the value matched
+    where it was `Any`, without the `null` after a `null =>` arm;
+  - a `snuff` with no value in a function declared `-> T` is `E1217`;
+  - a method a built-in type does not have (`n.len()` on an `Int`) is
+    `E1313`, and a text as a list index is `E1201`;
+  - a `roll` with no written type that a later assignment widens has the
+    wider type from its declaration; at full, widening it to `Any` is
+    `E1201`.
+  A program that passed and now does not is one of these; each message says
+  the fix. `E1209` reads as a sentence again (``but `.len` is called on it``).
+  Tests: `optional_must_be_narrowed`, `every_path_returns`, with 35 refused
+  and 28 accepted programs added to `tests/strict`.
+
 - **Compiling (otmof-ops/cig-script#339, step C1).** `cigcompile build
   x.cigar` compiles what `cigar run` runs. The file is checked here and
   lowered to CigScript, and that text goes on as a `.cig` script does, to

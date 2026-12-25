@@ -1,0 +1,10 @@
+strength medium
+pull f(start: Int?) -> Int {
+  roll n: Int? = start
+  if n != null {
+    n += 1
+    snuff n + 1
+  }
+  snuff 0
+}
+exhale f(1)

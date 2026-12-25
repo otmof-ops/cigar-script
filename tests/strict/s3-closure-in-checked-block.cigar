@@ -1,0 +1,8 @@
+strength medium
+roll x: Text? = "a"
+roll fs: List<() -> Int> = []
+if x != null {
+  fs.push(pack() => x.len())
+}
+x = null
+exhale fs[0]()

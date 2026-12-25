@@ -1,0 +1,7 @@
+strength medium
+pull f(x: Int?) -> Int {
+  roll y: Int? = x
+  y += 1
+  snuff 0
+}
+exhale f(null)

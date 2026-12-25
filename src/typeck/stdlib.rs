@@ -320,6 +320,19 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
     }
 }
 
+/// Does cig itself have this method on a value of this type? The tables
+/// here hold the signatures the checker knows; cig's own say what exists.
+pub fn cig_has_method(recv: &Ty, name: &str) -> bool {
+    use cigscript::value::Value;
+    let sample = match recv {
+        Ty::Text | Ty::Path => Value::str(""),
+        Ty::List(_) | Ty::ListView(_) => Value::list(Vec::new()),
+        Ty::Map(_) => Value::map(Default::default()),
+        _ => return false,
+    };
+    cigscript::stdlib::method(&sample, name).is_some()
+}
+
 fn text_method(name: &str) -> Option<Sig> {
     let t = Ty::Text;
     Some(match name {

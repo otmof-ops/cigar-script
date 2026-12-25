@@ -762,6 +762,14 @@ fn word_at(s: &str, word: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Every statement and expression under `ss`, at any depth: the bodies of
+/// the functions and function values written there too.
+pub(super) fn walk_stmts(ss: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
+    for s in ss {
+        walk_stmt(s, fs, fe);
+    }
+}
+
 /// Every statement and expression under a block, outside nested functions'
 /// own parameters' scope (lambdas and nested functions are walked: a use in
 /// one is a use).

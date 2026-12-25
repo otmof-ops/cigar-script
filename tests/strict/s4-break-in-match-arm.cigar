@@ -1,0 +1,10 @@
+strength medium
+pull f(n: Int) -> Int {
+  while true {
+    match n {
+      1 => break
+      _ => snuff 2
+    }
+  }
+}
+exhale f(1) + 1

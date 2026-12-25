@@ -1,0 +1,7 @@
+strength full
+roll x = 1
+x = null
+exhale x ?? 0
+roll y = null
+y = 3
+exhale y

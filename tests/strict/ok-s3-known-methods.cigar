@@ -1,0 +1,5 @@
+strength medium
+stick t: Text = "a b"
+stick xs: List<Int> = [3, 1]
+stick m: Map<Int> = {a: 1}
+exhale t.upper(), t.split(" "), xs.sort(), xs.len(), m.keys(), m.has("a")

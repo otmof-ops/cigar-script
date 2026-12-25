@@ -1,0 +1,8 @@
+strength medium
+pull f(n: Int) -> Bool {
+  match n {
+    0 => snuff false
+    v => snuff v
+  }
+}
+exhale f(3)

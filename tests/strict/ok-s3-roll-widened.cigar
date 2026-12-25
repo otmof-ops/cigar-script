@@ -1,0 +1,5 @@
+strength medium
+roll x = 1
+exhale x + 1
+x = null
+exhale x ?? 0

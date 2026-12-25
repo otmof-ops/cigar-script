@@ -1,0 +1,4 @@
+strength medium
+pull f() -> Int { snuff }
+stick n: Int = f()
+exhale n + 1

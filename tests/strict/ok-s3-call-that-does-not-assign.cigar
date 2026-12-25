@@ -1,0 +1,7 @@
+strength medium
+roll x: Text? = "a"
+pull other() -> Int { snuff 1 }
+if x != null {
+  exhale other()
+  exhale x.len()
+}

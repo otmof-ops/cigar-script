@@ -1,0 +1,5 @@
+strength medium
+pull f() -> Int {
+  try { snuff 1 } ashtray e { snuff 0 }
+}
+exhale f()

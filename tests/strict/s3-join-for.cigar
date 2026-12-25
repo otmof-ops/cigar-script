@@ -1,0 +1,7 @@
+strength medium
+pull f(xs: List<Int>) -> Int {
+  roll x: Text? = null
+  for v in xs { x = "a" }
+  snuff x.len()
+}
+exhale f([])

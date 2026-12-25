@@ -1,0 +1,12 @@
+strength medium
+pull risky() { cough "no" }
+pull f() -> Int {
+  roll x: Text? = null
+  try {
+    risky()
+    x = "a"
+  } ashtray e {
+  }
+  snuff x.len()
+}
+exhale f()
