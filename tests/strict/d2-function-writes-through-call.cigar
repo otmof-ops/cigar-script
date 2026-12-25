@@ -1,0 +1,9 @@
+strength medium
+pull add(xs: List<Int>) { xs.push(1) }
+pull add_twice(ys: List<Int>) {
+  add(ys)
+  add(ys)
+}
+stick a: List<Int> = [1]
+add_twice(a)
+exhale a

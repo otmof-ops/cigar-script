@@ -1,0 +1,4 @@
+strength full
+roll x: Any = 1
+x = "a"
+exhale x

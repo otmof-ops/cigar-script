@@ -1,0 +1,10 @@
+strength full
+pull consume(owned xs: List<Int>) -> Int { snuff xs.len() }
+pull risky() { cough "x" }
+stick data = [1, 2]
+try {
+  risky()
+} ashtray e {
+  exhale 0
+}
+exhale consume(data)

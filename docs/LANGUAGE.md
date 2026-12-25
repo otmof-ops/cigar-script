@@ -173,7 +173,7 @@ page; until then the message carries the whole explanation.
 | `E1104` | check | a name that starts `_cg_` or `__cg_`. As kind `internal`: the file lowered to CigScript cig refuses, which is a bug in `cigar` |
 | `E1105` | check | a reserved word where a name goes (`stick match = 1`), in a file whose strength reserves it; or `r#word` and `r_word` both written. The message names the word and offers `r#word` |
 | `W1234` | warning | a name that shadows a keyword the file's strength does not reserve yet: "`match` will be a keyword if this file goes to medium" |
-| `W1230` | warning, error at full | a parameter of a top-level `pull` with no type that the body does not settle: "`x` is `Any`: write its type". An error at full and under `--deny any` |
+| `W1230` | warning, error at full | an `Any` nobody wrote: a parameter of a top-level `pull` with no type that the body does not settle ("`x` is `Any`: write its type"), or a `roll` with no written type that a later assignment makes `Any`. An error at full and under `--deny any` |
 | `W1231` | warning | code after a `snuff`, `cough`, `break`, `continue`, or a `match` or `if` whose every branch ends: "this code can never run" |
 | `W1232` | warning | a `stick` or `roll`, a parameter, or a `use` that nothing reads; a name that starts `_` is meant |
 | `W1233` | warning | the result of a pure method (`xs.copy()`) or of a `-> T` function dropped; `_ = f()` says it is meant |
@@ -233,8 +233,8 @@ page; until then the message carries the whole explanation.
 | code | when |
 |---|---|
 | `E1501` | a name used after it was given to an `owned` parameter, to `move`, to a binding or a container, or into a `move pack`: names the line it went |
-| `E1502` | a `borrow` parameter returned, stored (`push`, `insert`, `set`) or given away; at medium, a non-copy name given to a full function's `owned` parameter without `move` or `.copy()`, or put in a literal given to one; at medium and full, a field or element of a held value given to `owned`, and a function with an `owned` parameter used as a function value (the value is lent, see [calls from medium into full](#stick-copy-types-and-calls-from-medium-into-full)) |
-| `E1503` | a name given away on some paths and used after they join (names the branch); a name given away while a function value that borrows it is used later |
+| `E1502` | a `borrow` parameter returned, stored (`push`, `insert`, `set`) or given away; at medium, a non-copy name given to a full function's `owned` parameter without `move` or `.copy()`, or put in a literal given to one; at medium and full, a field or element of a held value given to `owned`, and a function with an `owned` parameter used as a function value (the value is lent, see [calls from medium into full](#stick-copy-types-and-calls-from-medium-into-full)); a part of a value, a name from outside a function, or a parameter with no mode, stored or given away |
+| `E1503` | a name given away on some paths and used after they join (names the branch); a name given away while a function value that borrows it is used later; a value given away while a name for a part of it, or a function that reads it, is used later |
 | `E1510` | a number outside its sized type: at check time for a number the checker can work out (written out, including inside a list or map written out, at any depth: `stick a: u8 = 300`, `stick xs: List<u8> = [1, 2, 300]`; or a `stick` of numbers through `+ - * / %`: `stick c: u8 = b + 10` with `stick b: u8 = 250`), **at run time** for one that is computed (`E1510 c is 300, outside u8 (0 to 255)`) |
 | `E1520` | **at run time**: a send on a closed channel |
 | `E1521` | a turn of a `parallel` loop writes a name, list, map or record declared outside the loop, directly or through a name for it made in the turn (`` `total` is written by every turn of a parallel loop ``) |
@@ -660,7 +660,11 @@ is found before it runs. Four of the findings are warnings, because the
 program is not wrong, and they are on at medium and full only. A `.cig` file
 never gets one (the superset rule), and a mild file is not read for them.
 
-- **`W1230`, a parameter with no type.** At medium, a parameter of a
+- **`W1230`, an `Any` nobody wrote.** A `roll` with no written type that
+  starts as one type and is later given an unrelated one is `Any` (or a
+  `List<Any>`) from its declaration; the checker says so where it is
+  declared, with both types to write. At full it is an error. The same for
+  a parameter with no type: at medium, a parameter of a
   top-level `pull` is typed by what the body does with it when that says one
   type: it is handed to a parameter that has a type, given back where the
   function's result type is written, or added to text. Otherwise it is `Any`
@@ -756,6 +760,20 @@ type system are written; each rule has programs in `tests/corpus` and
   acceptance, where a `stick` is a non-reassigning binding only. A `.cig`
   file is never held to this rule: reading it as medium turns the find
   into a hint, as the superset rule requires.
+  - **Through another name.** A `roll` bound to a part of a `stick`
+    (`roll row = g[0]`), and the name of a `for` over one, may read it; a
+    write through it is `E1215`, naming both. Giving the `roll` a value of
+    its own (`row = []`, `g[0].copy()`) ends that.
+  - **Through a call.** A function that writes through a parameter
+    (`xs.push(1)`, `p.x = 2`, or handing it on to one that does)
+    writes through the argument, so `add(a)` with a `stick` `a` is `E1215`;
+    so is a method of an `impl` that writes through `self`, and a write to a
+    part a function gives back (`first(g).push(2)`). `1 into xs` on a `stick`
+    list is `E1215` too.
+  - **Not followed:** a function value handed in as an argument
+    (`apply(f, a)`), a function of another module, and `x into y` inside a
+    function that is called (by `y`'s type it adds to a list, sends on a
+    channel or writes a file). What they write is not known at the call.
 - **Functions are contravariant in their parameters.** `(A) -> R` fits
   `(B) -> S` when `B` fits `A` and `R` fits `S`. `(Int) -> Int` is not a
   `(Any) -> Int` (it would be handed a text), and `Any` is not a stand-in
@@ -937,13 +955,37 @@ type system are written; each rule has programs in `tests/corpus` and
 - **Ownership** is static and erased at run time (`move x` is `x`). A name
   given away on any path is moved after the paths join (`E1503`); a name whose
   type the check cannot tell is treated as a copy.
+  - **A part is not a second owner.** A name bound to a part of a value
+    (`roll row = grid[0]`, `stick items = r.items`, the name of a `for` over
+    it, what a function gives back of its argument) reads and writes the
+    part. It cannot be stored or given away (`E1502`: store `row.copy()`),
+    and the value it is a part of cannot be given away while the part is used
+    later (`E1503`, naming both). A part of a copy type is a copy.
+  - **A function borrows what it reads from outside.** It cannot give such a
+    name away (`E1502`: take it as an `owned` parameter), and giving the name
+    away while the function is called later is `E1503`, as for a function
+    value. A parameter with no mode is lent: the function may read it, write
+    it and hand it on, and cannot give it away (`E1502`: write `owned`).
+  - **A function value that gives away what it captured runs once.** Calling
+    it again is `E1501`, and so is handing it to a method that runs it for
+    every item (`map`, `each`, `filter`, ...).
+  - **`try`.** What the body gives away may be gone in its `ashtray` and
+    after the two (`E1503`), and is gone in `finally` when the body gave it
+    away. A loop's condition runs every turn, so giving away in it is `E1501`.
+  - **Not followed:** a function value handed to a function that calls it
+    more than once, a `move pack` called twice, and `x into xs`: one value
+    goes into several sinks (a list, a channel, a path), so `into` does not
+    give `x` away, and a list it went into holds the same value.
 - **Concurrency.** A `parallel` loop and `within parallel` run **in loop
   order, on one thread, today**, so the journal is the sequential run's by
   construction, which the design requires of the parallel version too.
   Because the turns will run side by side, a turn writes only what it
   declares itself (#22 S8): writing a name, list, map or record from outside
-  the loop is `E1521`, through the name or through one the turn made for it,
-  and reading is fine. A turn's value comes back with `parallel … collect`
+  the loop is `E1521`, through the name or through one the turn made for it
+  (a `for` over it included), with `x into shared` for a list, or in a function, a
+  method or a function value the turn calls: what a function writes that is
+  not its own, and what it writes through a parameter, the turn writes.
+  Reading is fine. A turn's value comes back with `parallel … collect`
   (in loop order) or `parallel … reduce(+)` (`+`, `*`, `min` or `max`, whose
   order does not change the result: an empty loop reduces to `null`), or
   goes through a channel.

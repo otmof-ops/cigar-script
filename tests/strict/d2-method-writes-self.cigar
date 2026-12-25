@@ -1,0 +1,9 @@
+strength medium
+record C { n: Int }
+interface Bump { pull bump(self) }
+impl Bump for C {
+  pull bump(self) { self.n += 1 }
+}
+stick c = C { n: 1 }
+c.bump()
+exhale c.n

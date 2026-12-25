@@ -1,0 +1,7 @@
+strength full
+roll shared: List<Int> = []
+pull add(n: Int) { shared.push(n) }
+parallel(threads: 2) for n in 1..4 {
+  add(n)
+}
+exhale shared

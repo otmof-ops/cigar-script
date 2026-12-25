@@ -1,0 +1,8 @@
+strength full
+roll total = 0
+pull bump(n: Int) { total += n }
+pull outer(n: Int) { bump(n) }
+parallel(threads: 2) for n in 1..4 {
+  outer(n)
+}
+exhale total

@@ -1,0 +1,10 @@
+strength full
+pull make() -> List<Int> {
+  stick g: List<List<Int>> = [[1], [2]]
+  snuff g[0]
+}
+pull first(g: List<List<Int>>) -> List<Int> { snuff g[0] }
+roll grid: List<List<Int>> = [[1]]
+exhale make(), first(grid).len()
+stick f = first(grid)
+exhale f.len()

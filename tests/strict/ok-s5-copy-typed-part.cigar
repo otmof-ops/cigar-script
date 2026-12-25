@@ -1,0 +1,8 @@
+strength full
+record R { count: Int, name: Text, items: List<Int> }
+pull eat(owned r: R) -> Int { snuff r.items.len() }
+roll r = R { count: 1, name: "a", items: [1] }
+stick n = r.count
+stick t = r.name
+exhale eat(r)
+exhale n, t

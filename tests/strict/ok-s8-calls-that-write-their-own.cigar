@@ -1,0 +1,18 @@
+strength full
+stick base: List<Int> = [10, 20]
+pull double(n: Int) -> Int { snuff n * 2 }
+pull make(n: Int) -> List<Int> {
+  roll xs: List<Int> = [n]
+  xs.push(n)
+  snuff xs
+}
+pull add(borrow xs: List<Int>, n: Int) { xs.push(n) }
+stick out = parallel(threads: 2) for n in 1..4 collect {
+  roll mine: List<Int> = []
+  add(mine, n)
+  mine.push(base[0])
+  roll t = 0
+  t += double(n) + make(n).len() + mine.len()
+  t
+}
+exhale out

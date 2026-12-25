@@ -1,0 +1,9 @@
+strength medium
+pull total(xs: List<Int>) -> Int { snuff xs.len() }
+stick a: List<Int> = [1, 2]
+stick g = [[1], [2]]
+stick b = a
+exhale total(a), b.len()
+for x in a { exhale x }
+for row in g { exhale row.len() }
+exhale a.map(pack(v) => v + 1), a.sort(), a.filter(pack(v) => v > 1)

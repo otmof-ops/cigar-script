@@ -1,0 +1,6 @@
+strength medium
+stick g = [[1], [2]]
+roll row = g[0]
+exhale row.len()
+row = g[1]
+exhale row.len()

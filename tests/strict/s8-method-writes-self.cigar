@@ -1,0 +1,11 @@
+strength full
+record C { n: Int }
+interface Bump { pull bump(self) }
+impl Bump for C {
+  pull bump(self) { self.n += 1 }
+}
+roll c = C { n: 0 }
+parallel(threads: 2) for n in 1..4 {
+  c.bump()
+}
+exhale c.n

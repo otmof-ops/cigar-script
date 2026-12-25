@@ -21,6 +21,17 @@
 //! (S7): using it is `E1503`, naming the branch. A path that ends in `snuff`
 //! or `cough` does not join; one that ends in `break` joins after the loop.
 //!
+//! A name bound to a part of a value (`roll row = grid[0]`, the name of a
+//! `for` over it, what a function gives back of its argument) is not a
+//! second owner: the part cannot be stored or given away (`E1502`, with
+//! `.copy()`), and the value cannot be given away while the part is still
+//! used (`E1503`). The type checker says which bindings hold such a part.
+//!
+//! A function reads the names declared outside it and cannot give them
+//! away (`E1502`); giving one away while the function is called later is
+//! `E1503`, as for a function value. A parameter with no mode is lent, and
+//! cannot be given away either.
+//!
 //! Ownership is erased when the program runs: `move x` is `x`.
 //!
 //! At medium, [`boundary`] checks where a medium file calls a full one (#22
@@ -40,8 +51,9 @@ pub fn check(
     ast: &Program,
     prog: &types::Program,
     original: &dyn Fn(usize) -> usize,
+    parts: &HashMap<usize, String>,
 ) -> Vec<Diagnostic> {
-    walk(ast, prog, original, false)
+    walk(ast, prog, original, false, parts)
 }
 
 /// Does a medium file need [`boundary`]: does it call a module function
@@ -64,7 +76,7 @@ pub fn boundary(
     prog: &types::Program,
     original: &dyn Fn(usize) -> usize,
 ) -> Vec<Diagnostic> {
-    walk(ast, prog, original, true)
+    walk(ast, prog, original, true, &HashMap::new())
 }
 
 fn walk(
@@ -72,6 +84,7 @@ fn walk(
     prog: &types::Program,
     original: &dyn Fn(usize) -> usize,
     medium: bool,
+    parts: &HashMap<usize, String>,
 ) -> Vec<Diagnostic> {
     let mut modes: HashMap<String, Vec<Mode>> = HashMap::new();
     let mut params: HashMap<String, Vec<Option<Ty>>> = HashMap::new();
@@ -117,7 +130,92 @@ fn walk(
             declared_names(&ast.body, &mut v);
             v
         },
+        effects: crate::effects::summarize(ast),
+        lists: {
+            let mut v = HashSet::new();
+            list_names(&ast.body, prog, &mut v);
+            for s in prog.fns.values() {
+                for p in &s.params {
+                    if p.ty.as_ref().is_some_and(holds_items) {
+                        v.insert(p.name.clone());
+                    }
+                }
+            }
+            v
+        },
+        parts,
+        part_names: HashMap::new(),
+        borrowed_parts: HashMap::new(),
+        lent: HashSet::new(),
+        outside: HashSet::new(),
+        global_heavy: HashSet::new(),
+        once: HashSet::new(),
+        binding_pack: false,
+        pack_gave: false,
+        repeats: false,
     };
+    if !medium {
+        // What the file's own statements declare with a value a binding
+        // moves: a function reads these and cannot give them away.
+        for s in &ast.body {
+            if let Stmt::Declare {
+                name, value, span, ..
+            } = s
+            {
+                let typed = prog.bindings.get(&span.start).map(|t| o.heavy_ty(t));
+                if typed.unwrap_or_else(|| o.is_heavy(value)) {
+                    o.heavy.insert(name.clone());
+                }
+            }
+        }
+        o.global_heavy = std::mem::take(&mut o.heavy);
+        // A function borrows the names it reads from outside, as a function
+        // value does, and so does a function that calls it.
+        let mut reads: HashMap<String, (Vec<String>, Span)> = HashMap::new();
+        for s in &ast.body {
+            if let Stmt::Pull(f) = s {
+                if f.name.starts_with("_cg_") {
+                    continue;
+                }
+                let mut all = Vec::new();
+                block_names(&f.body.stmts, &mut all);
+                let mut own = HashSet::new();
+                declared_names(&f.body.stmts, &mut own);
+                let mut caps: Vec<String> = Vec::new();
+                for n in all {
+                    if !f.params.contains(&n) && !own.contains(&n) && !caps.contains(&n) {
+                        caps.push(n);
+                    }
+                }
+                reads.insert(f.name.clone(), (caps, f.span));
+            }
+        }
+        loop {
+            let mut more: Vec<(String, String)> = Vec::new();
+            for (f, (caps, _)) in &reads {
+                for c in caps {
+                    if let Some((inner, _)) = reads.get(c) {
+                        for n in inner {
+                            if !caps.contains(n) && n != f {
+                                more.push((f.clone(), n.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            for (f, n) in more {
+                if let Some((caps, _)) = reads.get_mut(&f) {
+                    if !caps.contains(&n) {
+                        caps.push(n);
+                    }
+                }
+            }
+        }
+        o.closures = reads;
+    }
     let mut moved = HashMap::new();
     o.stmts(&ast.body, &mut moved);
     o.diags
@@ -158,6 +256,36 @@ struct Own<'a> {
     /// Every name the program declares: what a parallel loop's turn could
     /// write that it does not own (#22 S8).
     vars: HashSet<String>,
+    /// What each function writes: a turn that calls one writes it too.
+    effects: crate::effects::Table,
+    /// The names known to hold a list, a map or a set: `x into xs` adds to
+    /// one of these, where into a channel it sends and into a path it
+    /// writes a file.
+    lists: HashSet<String>,
+    /// From the type checker: the statements whose name holds a part of a
+    /// named value, of a type a binding moves.
+    parts: &'a HashMap<usize, String>,
+    /// The names that hold such a part here, and what each is a part of.
+    part_names: HashMap<String, String>,
+    /// The names that hold a part of a borrowed value, and of which.
+    borrowed_parts: HashMap<String, String>,
+    /// The parameters of the function being walked that have no mode and
+    /// a type a binding moves: lent by the caller.
+    lent: HashSet<String>,
+    /// The names declared outside the function being walked that it reads.
+    outside: HashSet<String>,
+    /// What the file's own statements declare that a binding moves.
+    global_heavy: HashSet<String>,
+    /// Function values that give away something they captured when they
+    /// run: each can run once.
+    once: HashSet<String>,
+    /// The function value about to be walked is being bound to a name.
+    binding_pack: bool,
+    /// The function value just walked gives away something it captured.
+    pack_gave: bool,
+    /// The function value about to be walked is handed to a method that
+    /// runs it for every item.
+    repeats: bool,
 }
 
 /// Where a loop's `break` and `continue` leave the moves.
@@ -179,6 +307,12 @@ enum How {
     /// The key is a function value that borrows `name`, which was given away
     /// since; using the function is the error. The span is the function's.
     Borrowed(String, Span),
+    /// The key holds a part of `name`, which was given away since; using the
+    /// part is the error. The span is where the part was taken.
+    Held(String, Span),
+    /// The key is a function value that gives away what it captured when it
+    /// runs, and it ran.
+    Ran,
 }
 
 #[derive(Clone, Debug)]
@@ -348,7 +482,7 @@ fn block_names(ss: &[Stmt], out: &mut Vec<String>) {
 
 /// Methods that change a list or a map where it is: a parallel loop's turn
 /// calling one on a value from outside the loop writes it (#22 S8).
-const MUTATORS: &[&str] = &["push", "pop", "insert", "remove", "set", "delete", "clear"];
+use crate::effects::MUTATORS;
 
 /// The variable at the root of `a`, `a.b`, `a[i]` or `a.b[i].c`.
 /// `_cg_new_R(...)`: a record literal, as the lowering writes it.
@@ -361,6 +495,64 @@ fn path_root(e: &Expr) -> Option<&String> {
         ExprKind::Ident(n) => Some(n),
         ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => path_root(object),
         _ => None,
+    }
+}
+
+/// Does a value of this type hold items that `into` adds to?
+fn holds_items(t: &Ty) -> bool {
+    match t {
+        Ty::List(_) | Ty::Map(_) | Ty::KeyMap(..) | Ty::Set(_) => true,
+        Ty::Opt(i) => holds_items(i),
+        _ => false,
+    }
+}
+
+/// The names declared, anywhere in `ss`, with a list or a map written out
+/// or with the type of one.
+fn list_names(ss: &[Stmt], prog: &types::Program, out: &mut HashSet<String>) {
+    for s in ss {
+        match s {
+            Stmt::Declare {
+                name, value, span, ..
+            } => {
+                let typed = prog.bindings.get(&span.start).is_some_and(holds_items);
+                if typed || matches!(value.kind, ExprKind::List(_) | ExprKind::Map(_)) {
+                    out.insert(name.clone());
+                }
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+                ..
+            } => {
+                for (_, b) in branches {
+                    list_names(&b.stmts, prog, out);
+                }
+                if let Some(b) = otherwise {
+                    list_names(&b.stmts, prog, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => list_names(&body.stmts, prog, out),
+            Stmt::Try {
+                body,
+                handler,
+                finally,
+                ..
+            } => {
+                list_names(&body.stmts, prog, out);
+                for b in handler.iter().chain(finally.iter()) {
+                    list_names(&b.stmts, prog, out);
+                }
+            }
+            Stmt::Burn { body, unburn, .. } => {
+                list_names(&body.stmts, prog, out);
+                if let Some(u) = unburn {
+                    list_names(&u.stmts, prog, out);
+                }
+            }
+            Stmt::Pull(f) => list_names(&f.body.stmts, prog, out),
+            _ => {}
+        }
     }
 }
 
@@ -472,6 +664,61 @@ impl Own<'_> {
             "the turns can run at the same time: give each turn's value back with `parallel … collect`, \
              combine them with `parallel … reduce(+)`, or send them on a channel"
                 .to_string(),
+        );
+    }
+
+    /// A turn calls a function (or a method, with its receiver first among
+    /// `args`): what the function writes through a parameter the turn
+    /// writes through the argument, and what it writes from outside itself
+    /// the turn writes too.
+    fn turn_call(
+        &mut self,
+        callee: &str,
+        method: bool,
+        args: &[&Expr],
+        span: Span,
+        inner: &HashSet<String>,
+        alias: &HashMap<String, String>,
+    ) {
+        // A function value the turn made itself is read where it is written.
+        if !method && inner.contains(callee) {
+            return;
+        }
+        let (mut through, mut outside) = (Vec::new(), Vec::new());
+        for fx in crate::effects::targets(&self.effects, callee, method) {
+            through.extend((0..args.len()).filter(|i| fx.params.get(*i) == Some(&true)));
+            outside.extend(fx.outer.iter().cloned());
+        }
+        for i in through {
+            if let Some(r) = path_root(args[i]) {
+                if let Some(o) = self.outer_of(r, inner, alias) {
+                    self.shared_write_in(&o, callee, args[i].span);
+                }
+            }
+        }
+        outside.sort();
+        outside.dedup();
+        for n in outside {
+            if let Some(o) = self.outer_of(&n, inner, alias) {
+                self.shared_write_in(&o, callee, span);
+            }
+        }
+    }
+
+    fn shared_write_in(&mut self, outer: &str, callee: &str, span: Span) {
+        let shown = callee
+            .rsplit('_')
+            .next()
+            .filter(|_| callee.starts_with("_cg_impl_"));
+        let shown = shown.unwrap_or(callee);
+        self.err(
+            "E1521",
+            format!("`{outer}` is written by every turn of a parallel loop, in `{shown}`: use a channel, or `parallel … reduce`"),
+            span,
+            format!(
+                "`{shown}` writes it, and the turns can run at the same time: have `{shown}` give its value back and collect it with \
+                 `parallel … collect`, combine with `parallel … reduce(+)`, or send it on a channel"
+            ),
         );
     }
 
@@ -587,7 +834,8 @@ impl Own<'_> {
                 let mut i = inner.clone();
                 i.insert(var.clone());
                 let mut a = alias.clone();
-                a.remove(var);
+                // Each item is a part of what is looped over.
+                self.point(var, iter, inner, &mut a);
                 self.turn_stmts(&body.stmts, &mut i, &mut a);
             }
             Stmt::Try {
@@ -645,6 +893,9 @@ impl Own<'_> {
                         }
                     }
                 }
+                let mut handed: Vec<&Expr> = vec![receiver];
+                handed.extend(args.iter());
+                self.turn_call(name, true, &handed, e.span, inner, alias);
                 self.turn_expr(receiver, inner, alias);
                 for a in args {
                     self.turn_expr(a, inner, alias);
@@ -679,6 +930,21 @@ impl Own<'_> {
                 self.turn_expr(rhs, inner, alias);
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(f) = &callee.kind {
+                    // `x into xs`, as the lowering writes it, adds to `xs`
+                    // when `xs` is a list.
+                    if f == "_cg_layer_into" && args.len() == 2 {
+                        if let Some(r) = path_root(&args[1]) {
+                            if let Some(o) = self.outer_of(r, inner, alias) {
+                                if self.lists.contains(&o) {
+                                    self.shared_write(&o, r, e.span);
+                                }
+                            }
+                        }
+                    }
+                    let handed: Vec<&Expr> = args.iter().collect();
+                    self.turn_call(f, false, &handed, e.span, inner, alias);
+                }
                 self.turn_expr(callee, inner, alias);
                 for a in args {
                     self.turn_expr(a, inner, alias);
@@ -748,10 +1014,12 @@ impl Own<'_> {
             .collect();
         stale.sort_by_key(|(_, sp)| sp.start);
         for (f, sp) in stale {
-            moved.entry(f).or_insert(Gone {
-                at,
-                how: How::Borrowed(n.to_string(), sp),
-            });
+            let how = if self.part_names.contains_key(&f) {
+                How::Held(n.to_string(), sp)
+            } else {
+                How::Borrowed(n.to_string(), sp)
+            };
+            moved.entry(f).or_insert(Gone { at, how });
         }
     }
 
@@ -826,6 +1094,9 @@ impl Own<'_> {
             // nothing.
             return;
         }
+        if self.part_kept(v, "stored", "store") {
+            return;
+        }
         if let Some(n) = self.moves_name(v) {
             self.take(&n, v.span, How::Plain, moved);
         } else if let ExprKind::Lambda { params, body } = &v.kind {
@@ -850,7 +1121,16 @@ impl Own<'_> {
                 if bound_by_use {
                     return true;
                 }
+                self.binding_pack = matches!(value.kind, ExprKind::Lambda { .. });
+                self.pack_gave = false;
                 self.expr(value, moved);
+                self.binding_pack = false;
+                let gives = std::mem::take(&mut self.pack_gave);
+                if gives {
+                    self.once.insert(name.clone());
+                } else {
+                    self.once.remove(name);
+                }
                 let owned_by_name = !name.starts_with("__cg_");
                 if name.starts_with("__cg_v") {
                     // `snuff x` with a result type is lowered through a
@@ -886,10 +1166,14 @@ impl Own<'_> {
                 } else {
                     self.heavy.remove(name);
                 }
+                self.note_part(name, span.start, value.span);
                 true
             }
             Stmt::Assign {
-                target, value, op, ..
+                target,
+                value,
+                op,
+                span,
             } => {
                 self.expr(value, moved);
                 match target {
@@ -902,8 +1186,16 @@ impl Own<'_> {
                                 self.heavy.insert(n.clone());
                             }
                             self.closures.remove(n);
+                            self.once.remove(n);
+                            self.lent.remove(n);
+                            self.note_part(n, span.start, value.span);
                         }
                         moved.remove(n);
+                        // What borrowed `n`, or held a part of it, reaches
+                        // the new value from here.
+                        moved.retain(|_, g| {
+                            !matches!(&g.how, How::Borrowed(w, _) | How::Held(w, _) if w == n)
+                        });
                     }
                     AssignTarget::Index { object, index } => {
                         self.expr(object, moved);
@@ -988,7 +1280,26 @@ impl Own<'_> {
                 true
             }
             Stmt::While { cond, body, .. } => {
+                let before = moved.clone();
                 self.expr(cond, moved);
+                // The condition runs every time round: what it gives away
+                // is gone the second time.
+                let mut again: Vec<(String, Span)> = moved
+                    .iter()
+                    .filter(|(n, g)| {
+                        !before.contains_key(*n) && matches!(g.how, How::Plain | How::Captured)
+                    })
+                    .map(|(n, g)| (n.clone(), g.at))
+                    .collect();
+                again.sort_by_key(|(_, at)| at.start);
+                for (n, at) in again {
+                    self.err(
+                        "E1501",
+                        format!("`{n}` is given away in a loop's condition, so the next time round it is gone"),
+                        at,
+                        format!("give away a copy (`{n}.copy()`), or give it away before the loop"),
+                    );
+                }
                 self.looping(&body.stmts, moved, None);
                 true
             }
@@ -1002,7 +1313,21 @@ impl Own<'_> {
                 if self.prog.parallel_fors.contains(&span.start) {
                     self.parallel_writes(var, &body.stmts);
                 }
+                // Each item is a part of what is looped over.
+                let of = self.parts.get(&span.start).cloned().filter(|r| {
+                    !self.medium && (self.heavy.contains(r) || self.borrowed.contains(r))
+                });
+                let outer = match &of {
+                    Some(r) => self.part_names.insert(var.clone(), r.clone()),
+                    None => None,
+                };
                 self.looping(&body.stmts, moved, Some(var));
+                if of.is_some() {
+                    match outer {
+                        Some(r) => self.part_names.insert(var.clone(), r),
+                        None => self.part_names.remove(var),
+                    };
+                }
                 true
             }
             Stmt::Break(sp) => {
@@ -1024,18 +1349,72 @@ impl Own<'_> {
                 finally,
                 ..
             } => {
-                self.block(body, moved);
+                let before = moved.clone();
+                let mut tried = moved.clone();
+                let body_flows = self.stmts(&body.stmts, &mut tried);
+                // What the body gave away may be gone wherever it stopped.
+                let maybe = |from: &Moved, into: &mut Moved, label: &str| {
+                    let mut added = Vec::new();
+                    for (n, g) in from {
+                        if !into.contains_key(n) {
+                            let how = match &g.how {
+                                How::Plain | How::Captured => How::Maybe(label.to_string()),
+                                other => other.clone(),
+                            };
+                            into.insert(n.clone(), Gone { at: g.at, how });
+                            added.push(n.clone());
+                        }
+                    }
+                    added
+                };
+                let mut flows = body_flows;
+                let mut handled = Moved::new();
                 if let Some(h) = handler {
-                    let mut inner = moved.clone();
+                    let mut inner = before.clone();
+                    maybe(&tried, &mut inner, "inside this `try`");
                     if let Some(v) = catch_var {
                         inner.remove(v);
                     }
-                    self.stmts(&h.stmts, &mut inner);
+                    let h_flows = self.stmts(&h.stmts, &mut inner);
+                    handled = inner.clone();
+                    let mut ends: Vec<(Moved, String)> = Vec::new();
+                    if body_flows {
+                        ends.push((tried.clone(), "inside this `try`".to_string()));
+                    }
+                    if h_flows {
+                        ends.push((inner, "inside this `ashtray`".to_string()));
+                    }
+                    flows = !ends.is_empty();
+                    join(moved, ends, true);
+                    // Gone on the way through the handler only if the body
+                    // got that far.
+                    for (n, g) in &handled {
+                        if let (How::Maybe(_), Some(m)) = (&g.how, moved.get_mut(n)) {
+                            if matches!(m.how, How::Plain | How::Captured)
+                                && !before.contains_key(n)
+                            {
+                                m.how = g.how.clone();
+                            }
+                        }
+                    }
+                } else if body_flows {
+                    for (n, g) in &tried {
+                        moved.entry(n.clone()).or_insert_with(|| g.clone());
+                    }
                 }
                 if let Some(f) = finally {
-                    self.block(f, moved);
+                    // `finally` runs however the body and the handler ended.
+                    let mut last = moved.clone();
+                    let mut added = maybe(&tried, &mut last, "inside this `try`");
+                    added.extend(maybe(&handled, &mut last, "inside this `ashtray`"));
+                    self.stmts(&f.stmts, &mut last);
+                    for (n, g) in last {
+                        if !added.contains(&n) {
+                            moved.entry(n).or_insert(g);
+                        }
+                    }
                 }
-                true
+                flows
             }
             Stmt::Burn {
                 label,
@@ -1157,12 +1536,47 @@ impl Own<'_> {
                 self.heavy.insert(p.clone());
             }
         }
+        // A parameter with no mode is lent, as from a medium caller (#22
+        // D3): the caller keeps the value, so it is not this function's to
+        // give away. The names from outside that the function reads are not
+        // its own either.
+        let saved_lent = std::mem::take(&mut self.lent);
+        let saved_outside = std::mem::take(&mut self.outside);
+        let saved_parts = std::mem::take(&mut self.part_names);
+        let saved_borrowed_parts = std::mem::take(&mut self.borrowed_parts);
+        let saved_once = std::mem::take(&mut self.once);
+        if !self.medium {
+            if let Some(s) = sig {
+                for (p, q) in f.params.iter().zip(&s.params) {
+                    if q.mode == Mode::Shared && q.ty.as_ref().is_some_and(|t| self.heavy_ty(t)) {
+                        self.lent.insert(p.clone());
+                    }
+                }
+            }
+            let mut used = Vec::new();
+            block_names(&f.body.stmts, &mut used);
+            let mut own = HashSet::new();
+            declared_names(&f.body.stmts, &mut own);
+            for n in used {
+                if (saved_heavy.contains(&n) || self.global_heavy.contains(&n))
+                    && !f.params.contains(&n)
+                    && !own.contains(&n)
+                {
+                    self.outside.insert(n);
+                }
+            }
+        }
         let mut moved = Moved::new();
         self.stmts(&f.body.stmts, &mut moved);
         self.borrowed = saved;
         self.heavy = saved_heavy;
         self.closures = saved_closures;
         self.loops = saved_loops;
+        self.lent = saved_lent;
+        self.outside = saved_outside;
+        self.part_names = saved_parts;
+        self.borrowed_parts = saved_borrowed_parts;
+        self.once = saved_once;
     }
 
     fn is_borrow(&self, e: &Expr) -> Option<String> {
@@ -1174,6 +1588,15 @@ impl Own<'_> {
 
     fn returned(&mut self, v: &Expr) {
         if let Some(n) = self.is_borrow(v) {
+            if let Some(of) = self.borrowed_parts.get(&n).cloned() {
+                self.err(
+                    "E1502",
+                    format!("a part of `{of}`, which is borrowed, cannot be returned"),
+                    v.span,
+                    format!("return a copy of the part (`.copy()`), or take `{of}` `owned`"),
+                );
+                return;
+            }
             self.err(
                 "E1502",
                 format!("`{n}` is borrowed, so it cannot be returned"),
@@ -1183,7 +1606,54 @@ impl Own<'_> {
         }
     }
 
+    /// `v` is a name that holds a part of another value: it is not a second
+    /// owner, so it is not stored or given away.
+    fn part_kept(&mut self, v: &Expr, done: &str, verb: &str) -> bool {
+        let ExprKind::Ident(n) = &v.kind else {
+            return false;
+        };
+        let Some(of) = self.part_names.get(n).cloned() else {
+            return false;
+        };
+        self.err(
+            "E1502",
+            format!("`{n}` is a part of `{of}`, so it cannot be {done}"),
+            v.span,
+            format!("{verb} a copy (`{n}.copy()`): `{of}` still holds this one"),
+        );
+        true
+    }
+
+    /// The statement at `at` gave `name` a value: a part of a named value,
+    /// if the type checker said so, or a value of its own.
+    fn note_part(&mut self, name: &str, at: usize, sp: Span) {
+        if self.part_names.remove(name).is_some() {
+            self.closures.remove(name);
+        }
+        if self.medium {
+            return;
+        }
+        let Some(of) = self.parts.get(&at).cloned() else {
+            return;
+        };
+        if self.borrowed.contains(&of) {
+            // A part of what is borrowed is borrowed.
+            self.borrowed.insert(name.to_string());
+            self.borrowed_parts.insert(name.to_string(), of);
+        } else if self.heavy.contains(&of) {
+            // The whole cannot be given away while the part is still used.
+            self.closures
+                .insert(name.to_string(), (vec![of.clone()], sp));
+            if !name.starts_with("__cg_") {
+                self.part_names.insert(name.to_string(), of);
+            }
+        }
+    }
+
     fn stored(&mut self, v: &Expr) {
+        if self.part_kept(v, "stored", "store") {
+            return;
+        }
         if let Some(n) = self.is_borrow(v) {
             self.err(
                 "E1502",
@@ -1196,6 +1666,29 @@ impl Own<'_> {
 
     /// `e` is used; then, if it is a name given away, it is gone.
     fn give(&mut self, e: &Expr, how: &str, moved: &mut Moved) {
+        if self.part_kept(e, "given away", "give") {
+            return;
+        }
+        if let ExprKind::Ident(n) = &e.kind {
+            if self.outside.contains(n) {
+                self.err(
+                    "E1502",
+                    format!("`{n}` is declared outside this function, which reads it and cannot give it away ({how})"),
+                    e.span,
+                    format!("give a copy (`{n}.copy()`), or take `{n}` as an `owned` parameter"),
+                );
+                return;
+            }
+            if self.lent.contains(n) {
+                self.err(
+                    "E1502",
+                    format!("`{n}` is lent to this function (its parameter has no mode), so it cannot be given away ({how})"),
+                    e.span,
+                    format!("give a copy (`{n}.copy()`), or declare the parameter `owned {n}`"),
+                );
+                return;
+            }
+        }
         if let Some(n) = self.is_borrow(e) {
             self.err(
                 "E1502",
@@ -1244,6 +1737,23 @@ impl Own<'_> {
                 format!(
                     "give away a copy (`{what}.copy()`), or finish with `{n}` before giving `{what}` away"
                 ),
+            ),
+            How::Held(what, f) => self.err(
+                "E1503",
+                format!(
+                    "`{what}` is given away while `{n}`, a part of it since line {}, is still used on line {}",
+                    f.line, at.line
+                ),
+                g.at,
+                format!(
+                    "finish with `{n}` before giving `{what}` away, or make `{n}` a copy of the part (`.copy()`)"
+                ),
+            ),
+            How::Ran => self.err(
+                "E1501",
+                format!("`{n}` gives away what it captured when it runs, and it ran on line {line}"),
+                at,
+                format!("call `{n}` once, or have it give away a copy"),
             ),
         }
     }
@@ -1505,6 +2015,13 @@ impl Own<'_> {
                         self.part_at_full(a, &f, i);
                     }
                 }
+                // A function value that gives away what it captured has
+                // nothing left to give the second time. (`x into xs` is not
+                // a move: one value goes into several sinks, a list, a
+                // channel and a path, in the layers' own example.)
+                if !self.medium && self.once.contains(&f) {
+                    self.take(&f, e.span, How::Ran, moved);
+                }
             }
             ExprKind::Method {
                 receiver,
@@ -1525,7 +2042,20 @@ impl Own<'_> {
                         self.lend(&key, name, i, a, owned, moved);
                         continue;
                     }
+                    self.repeats = matches!(a.kind, ExprKind::Lambda { .. })
+                        && matches!(
+                            name.as_str(),
+                            "map"
+                                | "filter"
+                                | "each"
+                                | "any"
+                                | "all"
+                                | "find"
+                                | "reduce"
+                                | "sort_by"
+                        );
                     self.expr(a, moved);
+                    self.repeats = false;
                     if matches!(name.as_str(), "push" | "insert" | "set") {
                         self.stored(a);
                     }
@@ -1555,6 +2085,8 @@ impl Own<'_> {
                 self.expr(index, moved);
             }
             ExprKind::Lambda { params, body } => {
+                let bound = std::mem::take(&mut self.binding_pack);
+                let repeats = std::mem::take(&mut self.repeats);
                 let caps = self.captures(params, body);
                 let mut inner = moved.clone();
                 self.lambdas += 1;
@@ -1573,7 +2105,20 @@ impl Own<'_> {
                 given.sort_by_key(|(_, g)| g.at.start);
                 let given: Vec<(String, Span)> =
                     given.into_iter().map(|(n, g)| (n.clone(), g.at)).collect();
+                if bound {
+                    self.pack_gave = !given.is_empty();
+                }
                 for (n, at) in given {
+                    if repeats {
+                        // `xs.map(pack(v) => consume(data))` runs for every
+                        // item, and there is one `data`.
+                        self.err(
+                            "E1501",
+                            format!("`{n}` is given away inside a function that runs for every item, so the second time it is gone"),
+                            at,
+                            format!("give away a copy (`{n}.copy()`), or give it away outside the function"),
+                        );
+                    }
                     self.take(&n, at, How::Captured, moved);
                 }
                 if self.prog.moves.contains(&e.span.start) {

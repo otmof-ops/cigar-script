@@ -1,0 +1,7 @@
+strength full
+pull consume(owned xs: List<Int>) -> Int { snuff xs.len() }
+roll data = [1, 2]
+pull peek() -> Int { snuff data.len() }
+exhale consume(data)
+data = [3]
+exhale peek()

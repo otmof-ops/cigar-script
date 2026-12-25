@@ -1,0 +1,7 @@
+strength full
+pull consume(owned g: List<List<Int>>) -> Int { snuff g.len() }
+roll grid: List<List<Int>> = [[1]]
+roll row = grid[0]
+exhale consume(grid)
+row.push(2)
+exhale row
