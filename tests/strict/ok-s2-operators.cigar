@@ -1,0 +1,6 @@
+strength medium
+stick t: Text = "a"
+stick n: Int = 2
+stick f: Float = 1.5
+stick xs: List<Int> = [1]
+exhale t + "b", t * n, n * t, n + f, f / n, n % 2, xs + [2], t < "b", n < f, -n, -f, "n=${n}"

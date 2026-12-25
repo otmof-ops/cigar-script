@@ -1,0 +1,7 @@
+strength medium
+pull keep(xs: List<Int>) -> List<Int> { snuff xs }
+roll a: List<Int> = [1]
+roll b: List<Int> = keep(a)
+roll p: List<Path> = ["a"]
+roll t: List<Text> = p
+exhale b, t

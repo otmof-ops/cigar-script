@@ -1,0 +1,7 @@
+strength medium
+roll a: List<Int> = [1]
+roll b: List<Any> = a.copy()
+b.push("x")
+roll c: List<Float> = [1, 2]
+roll d: List<Int?> = [1, null]
+exhale a, b, c, d

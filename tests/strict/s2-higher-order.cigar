@@ -1,0 +1,4 @@
+strength medium
+pull hof(f: (Any) -> Int) -> Int { snuff f("s") }
+stick g: ((Int) -> Int) -> Int = hof
+exhale g(pack(n: Int) => n * 2)

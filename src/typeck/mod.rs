@@ -358,19 +358,30 @@ fn param_fits(handed: &Ty, written: &Ty, cov: bool) -> bool {
 /// `fits(from, to, cov)`; `cov` is true for a value nothing else holds (a
 /// list written out, a copy), which may be seen as a list of a wider type.
 fn fits(from: &Ty, to: &Ty, cov: bool) -> bool {
+    fits_d(from, to, if cov { u32::MAX } else { 0 })
+}
+
+/// `fits` for a value whose `fresh` outer layers nothing else holds. Each of
+/// those layers may be seen as a container of a wider type; what is inside
+/// them may be held by another name, and has to be exactly its type. `[a]`
+/// is a new list of the old `a`, so it is a `List<List<Any>>` only if `a` is
+/// a `List<Any>`.
+fn fits_d(from: &Ty, to: &Ty, fresh: u32) -> bool {
     use Ty::*;
+    let cov = fresh > 0;
+    let inner = fresh.saturating_sub(1);
     let args = |a: &Ty, b: &Ty| {
         if cov {
-            fits(a, b, true)
+            fits_d(a, b, inner)
         } else {
             invariant(a, b)
         }
     };
     match (from, to) {
         (Any, _) | (_, Any) | (Never, _) | (Bytes, _) | (_, Bytes) => true,
-        (Opt(a), Opt(b)) => fits(a, b, cov),
+        (Opt(a), Opt(b)) => fits_d(a, b, fresh),
         (Null, Opt(_)) | (Null, Null) => true,
-        (f, Opt(b)) => fits(f, b, cov),
+        (f, Opt(b)) => fits_d(f, b, fresh),
         (Opt(_), _) => false,
         (Param(a), Param(b)) => a == b,
         (Param(_), _) | (_, Param(_)) => false,
@@ -378,7 +389,7 @@ fn fits(from: &Ty, to: &Ty, cov: bool) -> bool {
         (Float, Float | Sized(_)) => true,
         (Text | Path, Text | Path) => true,
         (Bool, Bool) => true,
-        (List(a) | ListView(a), ListView(b)) => fits(a, b, cov),
+        (List(a) | ListView(a), ListView(b)) => fits_d(a, b, inner),
         (List(a), List(b)) | (Map(a), Map(b)) | (Channel(a), Channel(b)) => args(a, b),
         (Set(a), Set(b)) => args(a, b),
         (KeyMap(ka, va), KeyMap(kb, vb)) => args(ka, kb) && args(va, vb),
@@ -388,7 +399,7 @@ fn fits(from: &Ty, to: &Ty, cov: bool) -> bool {
         (Fn(pa, ra), Fn(pb, rb)) => {
             pa.len() == pb.len()
                 && pa.iter().zip(pb).all(|(a, b)| param_fits(b, a, cov))
-                && fits(ra, rb, cov)
+                && fits_d(ra, rb, fresh)
         }
         (Record(a, aa), Record(b, ab)) | (Enum(a, aa), Enum(b, ab)) => {
             a == b
@@ -396,6 +407,65 @@ fn fits(from: &Ty, to: &Ty, cov: bool) -> bool {
                     || ab.is_empty()
                     || (aa.len() == ab.len() && aa.iter().zip(ab).all(|(x, y)| args(x, y))))
         }
+        _ => false,
+    }
+}
+
+/// How many outer layers of a value nothing else holds. A list written out
+/// is new, and so is each list written out inside it; a name inside it is
+/// not. A copy is new one layer deep, because `copy` shares what it holds.
+fn fresh_depth(e: &Expr) -> u32 {
+    let least =
+        |ds: &mut dyn Iterator<Item = u32>| 1u32.saturating_add(ds.min().unwrap_or(u32::MAX));
+    match &e.kind {
+        ExprKind::List(items) => least(&mut items.iter().map(fresh_depth)),
+        ExprKind::Map(entries) => least(&mut entries.iter().map(|(_, v)| fresh_depth(v))),
+        // A number or a text written out holds nothing.
+        _ if literal_ty(e).is_some() => u32::MAX,
+        _ if is_fresh(e) => 1,
+        _ => 0,
+    }
+}
+
+/// What a built-in type is to an operator.
+#[derive(PartialEq, Clone, Copy)]
+enum Shape {
+    Num,
+    Text,
+    List,
+    /// A built-in type no operator takes: a truth value, `null`, a map.
+    Other,
+    /// A record or an enum (their operators are their `impl`s), a type
+    /// parameter, `Any`.
+    Unknown,
+}
+
+fn shape(t: &Ty) -> Shape {
+    match t {
+        Ty::Int | Ty::Float | Ty::Sized(_) => Shape::Num,
+        Ty::Text | Ty::Path => Shape::Text,
+        Ty::List(_) | Ty::ListView(_) => Shape::List,
+        Ty::Bool
+        | Ty::Null
+        | Ty::Map(_)
+        | Ty::KeyMap(..)
+        | Ty::Set(_)
+        | Ty::Fn(..)
+        | Ty::Channel(_) => Shape::Other,
+        _ => Shape::Unknown,
+    }
+}
+
+/// Does `t` name one of the type parameters `gens`?
+fn mentions(t: &Ty, gens: &[String]) -> bool {
+    match t {
+        Ty::Param(n) => gens.contains(n),
+        Ty::List(a) | Ty::ListView(a) | Ty::Map(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Channel(a) => {
+            mentions(a, gens)
+        }
+        Ty::KeyMap(a, b) => mentions(a, gens) || mentions(b, gens),
+        Ty::Fn(ps, r) => ps.iter().any(|p| mentions(p, gens)) || mentions(r, gens),
+        Ty::Record(_, args) | Ty::Enum(_, args) => args.iter().any(|a| mentions(a, gens)),
         _ => false,
     }
 }
@@ -639,6 +709,11 @@ struct Ck<'a> {
     seeds: HashMap<usize, Ty>,
     /// What this pass saw widened.
     widened: HashMap<usize, Ty>,
+    /// The `roll` a method call writes into, for the call being applied.
+    soft: Option<(usize, Option<Ty>)>,
+    /// The parameter types a `pack` about to be read takes from where it is
+    /// written.
+    pack_params: Option<Vec<Option<Ty>>>,
     seen: HashSet<(&'static str, usize, usize)>,
 }
 
@@ -688,6 +763,8 @@ impl<'a> Ck<'a> {
             top_assigned: HashSet::new(),
             seeds: HashMap::new(),
             widened: HashMap::new(),
+            soft: None,
+            pack_params: None,
             fn_assigned: Vec::new(),
             arm: None,
             seen: HashSet::new(),
@@ -812,6 +889,106 @@ impl<'a> Ck<'a> {
     }
 
     /// Report `found` not fitting `want` (E1209 for null into a non-optional).
+    /// A generic function named where a function is wanted is the function
+    /// for the types wanted: `id` as an `(Int) -> Int`. Its type parameters
+    /// are read from the parameters wanted, and the result has to follow.
+    fn instantiate(&self, e: &Expr, found: &Ty, want: &Ty) -> Ty {
+        let ExprKind::Ident(n) = &e.kind else {
+            return found.clone();
+        };
+        if self.find_var(n).is_some() {
+            return found.clone();
+        }
+        let Some(sig) = self.fns.get(n) else {
+            return found.clone();
+        };
+        let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
+        if gens.is_empty() {
+            return found.clone();
+        }
+        let fp = Self::sig_params(sig);
+        let fr = sig.ret.clone().unwrap_or(Ty::Any);
+        let mut b = HashMap::new();
+        if let Ty::Fn(wp, _) = strip_opt(want) {
+            if wp.len() == fp.len() {
+                for (p, w) in fp.iter().zip(&wp) {
+                    unify(p, w, &gens, &mut b);
+                }
+            }
+        }
+        Ty::Fn(
+            fp.iter().map(|p| subst(p, &gens, &b)).collect(),
+            Box::new(subst(&fr, &gens, &b)),
+        )
+    }
+
+    /// The `roll` with no written type that `holder` (`xs`, `xs[0]`, `r.items`)
+    /// starts at: where it is declared, and its type when `holder` is the
+    /// name itself.
+    fn soft_target(&self, holder: &Expr) -> Option<(usize, Option<Ty>)> {
+        let var = self.find_var(path_root_name(holder)?)?;
+        if var.decl == 0 || var.annotated || !var.mutable {
+            return None;
+        }
+        let direct = matches!(holder.kind, ExprKind::Ident(_));
+        Some((var.decl, direct.then(|| var.declared.clone())))
+    }
+
+    /// A list or map in a `roll` with no written type is given something it
+    /// was not first written with: its type widens from the declaration, as
+    /// `x = "a"` widens an `Int` (the next pass has it). A write deeper in
+    /// it, or one no wider element type makes room for, makes the name `Any`.
+    /// Turning a file's strength up never makes this an error: the written
+    /// types are the ones held to.
+    fn widen_soft(&mut self, target: &Option<(usize, Option<Ty>)>, t: &Ty) -> bool {
+        let Some((decl, declared)) = target else {
+            return false;
+        };
+        let w = match declared {
+            Some(Ty::List(el)) => Ty::List(Box::new(join(el, t))),
+            Some(Ty::Map(el)) => Ty::Map(Box::new(join(el, t))),
+            _ => Ty::Any,
+        };
+        let w = if Some(&w) == declared.as_ref() {
+            Ty::Any
+        } else {
+            w
+        };
+        let w = match self.widened.get(decl) {
+            Some(old) => join(old, &w),
+            None => w,
+        };
+        self.widened.insert(*decl, w);
+        true
+    }
+
+    /// What is written into a list or a map has to be what it holds.
+    fn element_fits(&mut self, holder: &Expr, value: &Expr, vt: &Ty, el: &Ty, held: &Ty) {
+        if fits_d(vt, el, fresh_depth(value)) {
+            return;
+        }
+        let soft = self.soft_target(holder);
+        if self.widen_soft(&soft, vt) {
+            return;
+        }
+        let hint = format!("expected `{el}` here, because it goes into a `{held}`");
+        self.expect(value, vt, el, "E1201", hint);
+    }
+
+    /// A `pack` written where a function type is wanted takes the types of
+    /// the parameters it leaves untyped from there.
+    fn hint_pack(&mut self, e: &Expr, want: &Ty) {
+        if let ExprKind::Lambda { .. } = &e.kind {
+            if let Ty::Fn(ps, _) = strip_opt(want) {
+                self.pack_params = Some(
+                    ps.into_iter()
+                        .map(|p| (!matches!(p, Ty::Any)).then_some(p))
+                        .collect(),
+                );
+            }
+        }
+    }
+
     fn expect(
         &mut self,
         e: &Expr,
@@ -830,7 +1007,8 @@ impl<'a> Ck<'a> {
         if self.container_range(e, want, &hint) {
             return false;
         }
-        if fits(found, want, is_fresh(e)) {
+        let found = &self.instantiate(e, found, want);
+        if fits_d(found, want, fresh_depth(e)) {
             return true;
         }
         // A list or map written out: point at the element that does not fit.
@@ -1487,6 +1665,7 @@ impl<'a> Ck<'a> {
                 let (ty, annotated) = if let Some((inner, d)) = self.unwrap_check(value) {
                     match bind.or(d) {
                         Some(dt) => {
+                            self.hint_pack(inner, &dt);
                             let it = self.infer(inner);
                             let hint = format!(
                                 "expected `{dt}` here, because `{name}` is declared as `{dt}`"
@@ -1499,6 +1678,7 @@ impl<'a> Ck<'a> {
                 } else if let Some(b) = bind {
                     // `stick x: T = e`, its check a statement after it.
                     self.guarded = Some((value.span.start, value.span.end));
+                    self.hint_pack(value, &b);
                     let it = self.infer(value);
                     self.guarded = None;
                     let hint =
@@ -2012,6 +2192,15 @@ impl<'a> Ck<'a> {
                         );
                     }
                 }
+                if op != AssignOp::Set {
+                    let bop = match op {
+                        AssignOp::Add => BinOp::Add,
+                        AssignOp::Sub => BinOp::Sub,
+                        AssignOp::Mul => BinOp::Mul,
+                        _ => BinOp::Div,
+                    };
+                    self.operator_fits(bop, &strip_opt(&var.ty), &vt, span);
+                }
                 let new = if op == AssignOp::Set {
                     vt.clone()
                 } else {
@@ -2060,26 +2249,12 @@ impl<'a> Ck<'a> {
                     });
                 } else {
                     let w = join(&var.declared, &new);
-                    if matches!(w, Ty::Any)
-                        && !matches!(var.declared, Ty::Any)
-                        && !matches!(new, Ty::Any)
-                        && self.strength == Some(Strength::Full)
-                    {
-                        // At full a name has one type, as a parameter does
-                        // (#22, L1): nothing becomes `Any` without it written.
-                        self.err(
-                            "E1201",
-                            format!("expected `{}`, found `{new}`", var.declared),
-                            value.span,
-                            Some(format!(
-                                "`{n}` has held a `{}` since it was declared; write the type it is to hold (`roll {n}: Any = ...` for any value)",
-                                var.declared
-                            )),
-                        );
-                        return;
-                    }
                     if w != var.declared && var.decl != 0 {
-                        self.widened.insert(var.decl, w.clone());
+                        let all = match self.widened.get(&var.decl) {
+                            Some(old) => join(old, &w),
+                            None => w.clone(),
+                        };
+                        self.widened.insert(var.decl, all);
                     }
                     self.set_all(n, move |v| {
                         v.ty = w.clone();
@@ -2106,6 +2281,11 @@ impl<'a> Ck<'a> {
                 if op != AssignOp::Set {
                     if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
                         self.must_be_value(object, &el, "an element is changed in place", span);
+                    }
+                }
+                if op == AssignOp::Set {
+                    if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
+                        self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
                     }
                 }
                 if let Ty::ListView(_) = strip_opt(&ot) {
@@ -2143,6 +2323,10 @@ impl<'a> Ck<'a> {
                         );
                         self.expect(value, &vt, &ft, "E1201", hint);
                     }
+                }
+                if let (Ty::Map(el), AssignOp::Set) = (strip_opt(&ot), op) {
+                    // `m.k = v` sets a key of a map.
+                    self.element_fits(object, value, &vt, &el, &strip_opt(&ot));
                 }
                 if self.d2_applies() {
                     if let Some(root) = self.stick_root(object) {
@@ -2257,6 +2441,14 @@ impl<'a> Ck<'a> {
                 let t = self.infer(expr);
                 if *op == UnOp::Neg {
                     self.must_be_value(expr, &t, "it is negated", e.span);
+                    if matches!(shape(&t), Shape::Text | Shape::List | Shape::Other) {
+                        self.err(
+                            "E1201",
+                            format!("`-` negates a number, found `{t}`"),
+                            e.span,
+                            Some("only an `Int` or a `Float` has a negative".into()),
+                        );
+                    }
                     // `-p` on a record: `Neg` (#38).
                     if let Some(r) = self.user_negation(e, expr, &t) {
                         return r;
@@ -2373,6 +2565,7 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Lambda { params, body } => {
                 let declared = self.prog.lambdas.get(&e.span.start);
+                let wanted = self.pack_params.take();
                 // A function value runs when it is called: a name it reads
                 // that is assigned anywhere may be null again by then.
                 let outside = self.flow();
@@ -2381,7 +2574,9 @@ impl<'a> Ck<'a> {
                 self.scopes.push(HashMap::new());
                 let mut ptys = vec![];
                 for (i, p) in params.iter().enumerate() {
-                    let t = declared.and_then(|d| d.get(i).cloned().flatten());
+                    let t = declared
+                        .and_then(|d| d.get(i).cloned().flatten())
+                        .or_else(|| wanted.as_ref().and_then(|w| w.get(i).cloned().flatten()));
                     let annotated = t.is_some();
                     let t = t.unwrap_or(Ty::Any);
                     ptys.push(t.clone());
@@ -2466,6 +2661,7 @@ impl<'a> Ck<'a> {
                 // `null < 1` is an error when the program runs.
                 self.must_be_value(lhs, &l, "it is compared", lhs.span);
                 self.must_be_value(rhs, &r, "it is compared", rhs.span);
+                self.operator_fits(op, &l, &r, Self::across(lhs, rhs));
                 Ty::Bool
             }
             BinOp::Range => {
@@ -2492,12 +2688,59 @@ impl<'a> Ck<'a> {
             _ => {
                 self.must_be_value(lhs, &l, "it is used in arithmetic", lhs.span);
                 self.must_be_value(rhs, &r, "it is used in arithmetic", rhs.span);
+                self.operator_fits(op, &l, &r, Self::across(lhs, rhs));
                 if matches!(op, BinOp::Div | BinOp::Rem) {
                     self.check_divisor(&l, rhs, op.symbol());
                 }
                 arith(op, &l, &r)
             }
         }
+    }
+
+    /// From the start of `a` to the end of `b`.
+    fn across(a: &Expr, b: &Expr) -> Span {
+        Span::new(a.span.start, b.span.end, a.span.line, a.span.col)
+    }
+
+    /// An operator between two built-in types cig has no operation for
+    /// stops the program at that line (cig's E403), so it is said here. cig
+    /// adds two numbers, two texts or two lists; subtracts and divides
+    /// numbers; repeats a text an `Int` of times; orders two numbers or two
+    /// texts. A record's operator is its `impl`, and what the checker cannot
+    /// tell the type of is not judged.
+    fn operator_fits(&mut self, op: BinOp, l: &Ty, r: &Ty, span: Span) {
+        use Shape::*;
+        let (a, b) = (shape(l), shape(r));
+        let whole = |t: &Ty| matches!(t, Ty::Int | Ty::Sized(_));
+        let ok = if a == Other || b == Other {
+            false
+        } else if a == Unknown || b == Unknown {
+            true
+        } else {
+            match op {
+                BinOp::Add => a == b,
+                BinOp::Mul => {
+                    (a == Num && b == Num) || (a == Text && whole(r)) || (whole(l) && b == Text)
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => a == b && a != List,
+                _ => a == Num && b == Num,
+            }
+        };
+        if ok {
+            return;
+        }
+        let takes = match op {
+            BinOp::Add => "`+` adds two numbers, or joins two texts or two lists; put a value into a text with `\"${n}\"`",
+            BinOp::Mul => "`*` multiplies two numbers, or repeats a text an `Int` of times",
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => "two numbers or two texts can be ordered",
+            _ => "this operator takes two numbers",
+        };
+        self.err(
+            "E1201",
+            format!("`{}` between a `{l}` and a `{r}`", op.symbol()),
+            span,
+            Some(takes.to_string()),
+        );
     }
 
     /// A place that takes a whole number, an index or an end of a range: a
@@ -2570,7 +2813,37 @@ impl<'a> Ck<'a> {
         span: Span,
         mut binds: HashMap<String, Ty>,
     ) -> Ty {
-        let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer(a)).collect();
+        let soft = self.soft.take();
+        // What the receiver fixed (`T` of a `List<T>`) is not widened by an
+        // argument: `xs.push("x")` does not make a `List<Int>` hold a text.
+        let preset = binds.clone();
+        // A `pack` written as an argument takes its parameters' types from
+        // the parameter it is handed to, so the other arguments are read
+        // first.
+        let mut read: Vec<Option<Ty>> = args
+            .iter()
+            .map(|a| (!matches!(a.kind, ExprKind::Lambda { .. })).then(|| self.infer(a)))
+            .collect();
+        for (i, t) in read.iter().enumerate() {
+            if let (Some(t), Some(p)) = (t, params.get(i).or(rest)) {
+                unify(p, t, gens, &mut binds);
+            }
+        }
+        binds.extend(preset.clone());
+        for i in 0..args.len() {
+            if read[i].is_none() {
+                if let Some(Ty::Fn(ps, _)) = params.get(i).or(rest).map(|p| subst(p, gens, &binds))
+                {
+                    self.pack_params = Some(
+                        ps.into_iter()
+                            .map(|p| (!matches!(p, Ty::Any) && !mentions(&p, gens)).then_some(p))
+                            .collect(),
+                    );
+                }
+                read[i] = Some(self.infer(&args[i]));
+            }
+        }
+        let arg_tys: Vec<Ty> = read.into_iter().flatten().collect();
         for (a, t) in args.iter().zip(&arg_tys) {
             self.copy_out(a, t);
         }
@@ -2600,10 +2873,15 @@ impl<'a> Ck<'a> {
                 unify(p, t, gens, &mut binds);
             }
         }
+        binds.extend(preset.clone());
         self.last_binds = binds.clone();
         for (i, t) in arg_tys.iter().enumerate() {
             if let Some(p) = params.get(i).or(rest) {
+                let held = matches!(p, Ty::Param(g) if preset.contains_key(g));
                 let p = subst(p, gens, &binds);
+                if held && !fits_d(t, &p, fresh_depth(&args[i])) && self.widen_soft(&soft, t) {
+                    continue;
+                }
                 let hint = format!("expected `{p}` here, because of this signature of `{what}`");
                 self.expect(&args[i], t, &p, "E1201", hint);
             }
@@ -3483,6 +3761,7 @@ impl<'a> Ck<'a> {
                 }
                 _ => {}
             }
+            self.soft = self.soft_target(receiver);
             self.apply_sig(&format!(".{name}"), &s, args, span, binds)
         } else {
             // an interface method, picked by the receiver's type

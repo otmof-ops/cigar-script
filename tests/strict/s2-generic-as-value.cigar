@@ -1,0 +1,4 @@
+strength medium
+pull id<T>(x: T) -> T { snuff x }
+stick f: (Int) -> Text = id
+exhale f(1).len()

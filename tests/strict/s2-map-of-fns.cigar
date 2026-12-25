@@ -1,0 +1,5 @@
+strength medium
+pull dbl(n: Int) -> Int { snuff n * 2 }
+roll m: Map<(Any) -> Int> = {}
+m.set("d", dbl)
+exhale m.d("s")

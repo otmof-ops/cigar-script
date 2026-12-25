@@ -1,0 +1,7 @@
+strength medium
+roll a: List<Int> = [1]
+roll bb: List<List<Any>> = []
+bb.push(a)
+bb[0].push("x")
+stick n: Int = a[1]
+exhale n + 1

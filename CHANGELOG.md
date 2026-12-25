@@ -8,6 +8,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A container holds what its type says, and an operator takes what cig's
+  takes (#22, S1 and S2).** Found beside the two holes the issue names, each
+  a program that checked and then stopped with `E1210` or `E403`:
+  - `xs.push("x")`, `xs.insert(0, "x")` and `m.set("k", "x")` on a
+    `List<Int>` or a `Map<Int>`, and `xs[0] = "x"`, `m["k"] = "x"`,
+    `m.k = "x"`, are `E1201`: an argument no longer widens the type the
+    receiver fixed, and an element or key write is checked;
+  - a new value is wider one layer at a time: `[a]` and `a.copy()` no longer
+    make a `List<List<Any>>` of a `List<List<Int>>`;
+  - `"a" - 1`, `true * 2`, `n < "a"`, `-"a"` and `"a" + 1` are `E1201`;
+  - a `pack` handed where `(Text) -> Int` is wanted has a `Text` parameter
+    where it had an `Any`, and a generic function named as a value
+    (`stick f: (Int) -> Text = id`) is checked.
+  A `roll` with no written type that is given another element type is the
+  wider list from its declaration, at every strength. Tests:
+  `mutable_containers_are_invariant`, `function_parameters_are_contravariant`,
+  with 26 refused and 9 accepted programs added to `tests/strict`.
+
 - **Null checks follow every path, and a function gives what it declares
   (#22, S3 and S4).** Found beside the two holes the issue names, each a
   program that checked and then stopped with a null or a type error:
@@ -25,12 +43,11 @@ project follows semantic versioning.
   - a method a built-in type does not have (`n.len()` on an `Int`) is
     `E1313`, and a text as a list index is `E1201`;
   - a `roll` with no written type that a later assignment widens has the
-    wider type from its declaration; at full, widening it to `Any` is
-    `E1201`.
+    wider type from its declaration.
   A program that passed and now does not is one of these; each message says
   the fix. `E1209` reads as a sentence again (``but `.len` is called on it``).
-  Tests: `optional_must_be_narrowed`, `every_path_returns`, with 35 refused
-  and 28 accepted programs added to `tests/strict`.
+  Tests: `optional_must_be_narrowed`, `every_path_returns`, with 34 refused
+  and 29 accepted programs added to `tests/strict`.
 
 - **Compiling (otmof-ops/cig-script#339, step C1).** `cigcompile build
   x.cigar` compiles what `cigar run` runs. The file is checked here and

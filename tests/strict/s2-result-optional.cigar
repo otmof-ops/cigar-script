@@ -1,0 +1,5 @@
+strength medium
+pull maybe() -> Int? { snuff null }
+stick f: () -> Int = maybe
+stick n: Int = f()
+exhale n + 1

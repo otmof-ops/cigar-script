@@ -1,0 +1,4 @@
+strength medium
+pull add(a: Int, b: Int) -> Int { snuff a + b }
+stick f: (Int) -> Int = add
+exhale f(1)

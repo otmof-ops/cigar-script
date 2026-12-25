@@ -1,0 +1,7 @@
+strength medium
+pull total(xs: ListView<Any>) -> Int { snuff xs.len() }
+pull firsts(xs: ListView<ListView<Any>>) -> Int { snuff xs.len() }
+roll a: List<Int> = [1, 2]
+roll g: List<List<Int>> = [[1], [2]]
+exhale total(a), firsts(g), total(a.copy())
+for x in a { exhale x }
