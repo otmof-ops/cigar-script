@@ -1,0 +1,11 @@
+strength full
+record Node { items: List<Int>?, next: Node? }
+pull eat(owned n: Node) -> Int { snuff 1 }
+roll node = Node { items: [1], next: null }
+roll keep: List<List<Int>> = []
+match node.items {
+  null => exhale 0
+  items => keep.push(items)
+}
+exhale eat(node)
+exhale keep

@@ -1,0 +1,6 @@
+strength medium
+# An index that is a text: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick m: Map<Text, Int> = {a: 1}
+stick k: Int = m.get("b")
+exhale type_of(k)

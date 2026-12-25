@@ -1,0 +1,6 @@
+strength medium
+# A record written out, from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int, b: Text }
+stick p = P { a: 1, b: loose(2) }
+exhale type_of(p.b)

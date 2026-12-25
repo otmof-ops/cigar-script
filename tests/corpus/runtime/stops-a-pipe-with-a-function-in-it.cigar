@@ -1,0 +1,6 @@
+strength medium
+# A pipe with a function in it: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull f(n: Int) -> Int { snuff n }
+pull two(a: Any, b: Any) -> Any { snuff b(a) }
+exhale type_of(loose("text") >> two(f))

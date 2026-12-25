@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# "Well-typed programs don't go wrong", asked of a million programs a night (#22). Each is made
+# from its seed with no type error in it. It has to check, run to its end without stopping on a
+# type, and print the same with every check that was left out (decision 0003) kept as one that
+# raises an alarm. A pull request asks it of 10,000 (ci.yml, tests/boundaries.rs); a night has a
+# million of its own, since the run's number says where its seeds begin.
+#
+# A failure names the seed and prints the program. This runs one again:
+#   CIGAR_WELL_TYPED_SEED=<seed> CIGAR_WELL_TYPED_COUNT=1 cargo test --release --test boundaries well_typed
+name: well-typed-nightly
+
+on:
+  schedule:
+    - cron: "23 15 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "programs in each of the two parts"
+        default: "500000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: well-typed-nightly
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  programs:
+    name: well-typed programs (part ${{ matrix.part }} of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: tonight's programs
+        shell: bash
+        env:
+          NIGHT: ${{ github.run_number }}
+          PART: ${{ matrix.part }}
+          COUNT: ${{ inputs.count || '500000' }}
+        run: |
+          set -euo pipefail
+          export CIGAR_WELL_TYPED_SEED=$(( 1000000000 + NIGHT * 1000000 + (PART - 1) * 500000 )) CIGAR_WELL_TYPED_COUNT="$COUNT"
+          cargo test --release --locked --test boundaries -- --ignored --exact a_night_of_well_typed_programs --nocapture | tee night.log
+          grep -q '^test result: ok. 1 passed' night.log
+          grep '^well-typed: ' night.log >> "$GITHUB_STEP_SUMMARY"

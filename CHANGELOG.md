@@ -8,6 +8,77 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A name means what it means where it stands (#22).** The checker looked
+  functions and built-ins up by name for the whole file, so a declared type
+  could be believed that did not hold. All of these ran to their end with a
+  wrong value, and stop at a boundary now (`E1210`):
+  - `pull g() -> Text { snuff str(1) }` with a `stick str = ...` further
+    down: a function reads what the blocks around it hold when it is called.
+    The same for a module's name, for a function's name inside a block, for
+    a variable that hides another, and for a `pull` called before the line
+    above it has run;
+  - two functions of one name in different functions;
+  - `{len: pack() => "x"}.len()`: cig calls a map's own function of a
+    method's name before the method;
+  - `v >> f(1)`: what a pipe hands over reached `f` with no check;
+  - `pull pick<T>(x: T) -> T` whose body gives something else: nothing in a
+    function can test a `T`, so its caller does;
+  - what a loop reads out of a `Set<T>` or a `Map<K, V>`.
+  86 programs in `tests/corpus/runtime/stops-*`, each a way to slip a wrong
+  value past a type.
+- **A `?` in a function whose last `snuff` touches the closing brace**
+  (`snuff Ok(v)}`) was `E301 unknown name __cg_v2`, and `{snuff Ok(f()?)}`
+  did not lower either. Corpus: `question-mark-beside-a-brace`.
+- **A name a `match` arm gives a part of a borrowed value is not a store
+  (#22, S5).** `match node.left { null => ..., left => count(left) }` in a
+  function that takes `node` as `borrow` was refused with `E1502`
+  (`__cg_m3` is borrowed, so it cannot be stored): the rule that a part is
+  not a second owner took the arm's name for a binding of its own. The name
+  is the value matched, and what that is a part of, the name is too: it can
+  be read and lent, and still not stored or given away. Test:
+  `binding_moves_at_full`.
+- **Typed as fast as untyped: what arithmetic gives
+  (otmof-ops/cig-script#339, step C3).** The checker proves the types cig's
+  arithmetic fixes: a `Float` with any number is a `Float`, also where the
+  number is what `/` gave two `Int`s. `snuff 1.0 / ((i + j) * (i + j + 1) /
+  2 + i + 1)` in a function declared `-> Float` kept a check on every call,
+  and has none now. Test: `arithmetic_gives_what_cig_gives`.
+- **Typed as fast as untyped: what a built-in gives.** A table of the
+  built-ins whose result cig fixes, and of the ones that hand on what they
+  were given (`src/typeck/fixed.rs`, 76 rows): a value from one is proven,
+  so `perm.slice(0)` of a proven `List<Int>` and `math.sqrt(d)` are no
+  longer checked, and a `math.sqrt` put into a field no longer makes a
+  program keep every check. Each row is a claim about cig, and
+  `tests/fixed.rs` asks cig: 300 calls a row with arguments of every kind
+  the row's signature takes, and what comes back is what the row says, or
+  the call raised. Its first run refuted one row (`math.min` of one list
+  gives an item of the list), which now says less.
+- **Typed as fast as untyped: a record written out is a map written out.**
+  `P { x: a, y: b }` with every field in the record's order lowers to
+  `{__record: "P", x: a, y: b}`, the map `_cg_record` made key by key, so a
+  record has one shape wherever it is made; a field that is not proven is
+  checked where it is given. A list of 1,000 records read 2,000 times took
+  2.97 times the instructions of the same program with plain maps, and
+  takes 1.00 now. Also proven: a division that is exact
+  (`(v - v % base) / base` is an `Int`), and `m.get(k, d)` (a value of the
+  map or `d`). A program with a `Map<K, V>` or a derived `impl` no longer
+  keeps every check because of what the lowering's own helpers write.
+  Tests: `a_record_written_out_is_a_map_written_out`,
+  `a_division_that_is_exact_gives_an_int`.
+
+- **Typed as fast as untyped: the methods of an `impl`.** A method of an
+  `impl` written for one type has no guards: `p.scaled(2.0)` on a `Pt` is a
+  call of the `impl`'s function by its name, what it gives back is proven
+  for the next call, and an argument or a receiver the checker cannot prove
+  is checked where the call is written, with the words the guard had
+  (`scaled: k should be Float`). An operator a record gives (`a + b`
+  through `impl Add`) is the same call. A method picked by the value when
+  the program runs goes through the function's door. An `impl` with type
+  parameters keeps its guards. Tests:
+  `a_method_on_a_proven_receiver_is_one_call_with_no_guards`,
+  `what_is_not_proven_is_tested_where_a_method_is_called`,
+  `an_operator_a_record_gives_is_one_call_with_no_guards`.
+
 - **A declared type is checked where a value the checker cannot prove meets
   it, and nowhere else (otmof-ops/cig-compile#34, "Declared types";
   otmof-ops/cig-script#339, step C3).** Every typed function used to check
@@ -25,13 +96,32 @@ project follows semantic versioning.
     function no longer does.
   A program that writes through an `Any`, puts a value the checker cannot
   prove into a typed list, map or field, or uses a mild module keeps every
-  check; so do a module's functions and the methods of an `impl`. What a
+  check. A module's functions lose
+  their guards as a file's do, and the file that uses the module reaches
+  them through their doors. What a
   program prints and the errors it gives are the same. Two faults found on
   the way: a check written for an argument inside an interpolated string
   landed on line 1 of the file, and `W1232` counted a guard's reading of a
-  parameter as a use. Tests: `tests/boundaries.rs`, whose audit runs every
-  program of the suites with each left-out check kept as one that coughs
-  `E1299` (a code for the tests only).
+  parameter as a use. Compiled, `fib(20)` with `Int` in and out went from
+  105.8 M user instructions to 1.9 M (1.6 M without its types), and 6,400
+  reads through `at(xs: List<Int>, i: Int)` from 428.2 M to 1.6 M. Decision
+  record: `docs/decisions/0003-checks-at-boundaries.md`. Tests:
+  `tests/boundaries.rs`, whose audit runs every program of the suites with
+  each left-out check kept as one that coughs `E1299` (a code for the tests
+  only).
+- **Well-typed programs don't go wrong, as a test (#22, order step 7).**
+  `tests/common/well_typed.rs` makes random medium programs with no type
+  error in them: records, typed functions that call one another, lists,
+  optionals, values that pass through an `Any`, functions as values. Each
+  has to check, run to its end, and print the same with every check kept.
+  They run in the test's own process, some 300 a second, and one in a
+  hundred by `cigar run` as well. 300 run with the suite, 10,000 on every
+  pull request (`CIGAR_WELL_TYPED_COUNT` and `CIGAR_WELL_TYPED_SEED` choose
+  another run), and `well-typed-nightly.yml` runs a million new ones a night.
+- **The tests run on an optimized cig.** A test build left cig, a dependency
+  here, unoptimized, and the suite runs hundreds of programs through it. With
+  the dependencies optimized, their assertions still on, the suite takes two
+  minutes where it took forty.
 
 - **A value has one owner at full, through parts, functions and `try`
   (#22, S5 to S7).** Accepted before, refused now:
@@ -98,6 +188,21 @@ project follows semantic versioning.
   wider list from its declaration, at every strength. Tests:
   `mutable_containers_are_invariant`, `function_parameters_are_contravariant`,
   with 26 refused and 9 accepted programs added to `tests/strict`.
+- **What the checker knows, for a compiler** (otmof-ops/cig-script#339, step
+  C3). `prepare::Prepared::types` holds a row for each expression and each
+  declared name (a parameter, a `stick`, a `roll`, a loop's variable) whose
+  type a value's tag says: Int (the sized ones too), Float, Bool, Text, List
+  and Map (a record is one), with its place in the lowered text. A `T?`, an
+  `Any` and a type parameter have no row, and neither has text a later rewrite
+  changed: a row is never guessed at. A mild file gets what the checker infers
+  of it at medium, where that check has no error. CigCompile compiles each row
+  as a guess that its machine code checks, so a row that does not hold at run
+  time costs speed and never an answer. Nothing a check says changed: the
+  types are recorded where `infer` returns them (`typeck::known`). Tests, in
+  `src/typeck/known.rs`: every row of `tests/corpus/run` and
+  `tests/corpus/runtime` (89 files, 5,253 rows) is in bounds and is the text
+  of its expression or the name declared where it says, and by-hand files for
+  each kind of row.
 
 - **Null checks follow every path, and a function gives what it declares
   (#22, S3 and S4).** Found beside the two holes the issue names, each a

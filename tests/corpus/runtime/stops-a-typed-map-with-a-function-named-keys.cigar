@@ -1,0 +1,6 @@
+strength medium
+# A typed map with a function named keys: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick m: Map<Text, Int> = loose({keys: pack() => [], a: "text"})
+stick n: Int = m["a"]
+exhale type_of(n)

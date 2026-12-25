@@ -1,0 +1,7 @@
+strength medium
+# A method that gives back what is not: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+interface S { pull size(self) -> Int }
+impl S for P { pull size(self) -> Int { snuff loose("x") } }
+exhale type_of(P { a: 1 }.size())

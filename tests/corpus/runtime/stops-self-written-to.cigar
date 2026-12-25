@@ -1,0 +1,11 @@
+strength medium
+# Self written to: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+interface S { pull put(self) -> Null }
+impl S for P { pull put(self) -> Null { self.a = loose("x")
+snuff null } }
+roll p = P { a: 1 }
+p.put()
+stick n: Int = p.a
+exhale type_of(n)

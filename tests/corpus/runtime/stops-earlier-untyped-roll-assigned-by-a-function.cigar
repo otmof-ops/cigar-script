@@ -1,0 +1,8 @@
+strength medium
+# Earlier untyped roll, assigned by a function: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll n = 1
+pull set() { n = loose("text") }
+set()
+stick m: Int = n
+exhale type_of(m)

@@ -1,0 +1,6 @@
+strength medium
+# A generic record through a function: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record Box<T> { v: T }
+pull open(b: Box<Int>) -> Int { snuff b.v }
+exhale type_of(open(loose(Box { v: "text" })))

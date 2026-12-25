@@ -146,6 +146,16 @@ impl Ck<'_> {
             end: rhs.span.start,
             text: gap,
         });
+        self.impl_call(
+            &f,
+            method,
+            lhs,
+            l,
+            false,
+            std::slice::from_ref(rhs),
+            std::slice::from_ref(r),
+            None,
+        );
         Some(if iface == "Ord" || iface == "Eq" {
             Ty::Bool
         } else {
@@ -186,6 +196,7 @@ impl Ck<'_> {
             pre: String::new(),
             post: ")".into(),
         });
+        self.impl_call(&f, "neg", x, t, false, &[], &[], None);
         Some(t.clone())
     }
 
@@ -234,6 +245,17 @@ impl Ck<'_> {
             end: e.span.end,
             text: ")".into(),
         });
+        // The index is tested there unless its shape alone proves it.
+        self.impl_call(
+            &f,
+            "index",
+            object,
+            t,
+            false,
+            std::slice::from_ref(index),
+            &[Ty::Any],
+            None,
+        );
         Some(Ty::Any)
     }
 

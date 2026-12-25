@@ -1,0 +1,6 @@
+strength medium
+# A pack with a typed result name: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick g = pack(x: Int) => x
+stick n: Int = g(loose("text"))
+exhale type_of(n)

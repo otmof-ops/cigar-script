@@ -1,0 +1,5 @@
+strength medium
+# Later stick, module: the value is not what the type says, and it stops where it meets the type.
+pull g() -> Float { snuff math.sqrt(2.0) }
+stick math = {sqrt: pack(x) => "text"}
+exhale type_of(g())

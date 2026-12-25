@@ -1,0 +1,2 @@
+E1210
+n should be List<Int> and is List: n[0] is Text "text", not Int

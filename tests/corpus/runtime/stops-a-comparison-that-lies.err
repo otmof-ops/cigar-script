@@ -1,0 +1,2 @@
+E1210
+cmp returns should be Int and is Text "x"

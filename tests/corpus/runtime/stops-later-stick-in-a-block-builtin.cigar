@@ -1,0 +1,8 @@
+strength medium
+# Later stick in a block, builtin: the value is not what the type says, and it stops where it meets the type.
+pull o() -> Text {
+  pull g() -> Text { snuff str(1) }
+  stick str = pack(x) => 5
+  snuff g()
+}
+exhale type_of(o())

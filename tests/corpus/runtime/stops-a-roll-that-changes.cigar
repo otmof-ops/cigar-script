@@ -1,0 +1,6 @@
+strength medium
+# A roll that changes: the value is not what the type says, and it stops where it meets the type.
+roll t: Any = "abc"
+t = {len: pack() => "x"}
+stick n: Int = t.len()
+exhale type_of(n)

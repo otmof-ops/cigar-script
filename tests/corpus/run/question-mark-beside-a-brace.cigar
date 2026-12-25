@@ -1,0 +1,15 @@
+strength medium
+# A `?` in a function whose braces touch what is in it: the check of the
+# result and the way out of the `?` meet at one place in the lowered text.
+pull half(x: Int) -> Result<Int, Text> {
+  if x % 2 == 0 { snuff Ok(math.floor(x / 2)) }
+  snuff Err("odd")
+}
+pull end(x: Int) -> Result<Int, Text> {
+  stick v = half(x)?
+  snuff Ok(v)}
+pull whole(x: Int) -> Result<Int, Text> {snuff Ok(half(x)? + 1)}
+pull nested(x: Int) -> Result<Int, Text> {pull inner(y: Int) -> Result<Int, Text> {snuff Ok(half(y)?)};snuff Ok(inner(x)?)}
+exhale end(4), end(3)
+exhale whole(4), whole(3)
+exhale nested(6), nested(5)

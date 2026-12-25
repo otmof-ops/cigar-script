@@ -100,7 +100,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # Ten thousand random well-typed programs, where a run by hand makes 300 (#22).
       - name: cargo test
+        env:
+          CIGAR_WELL_TYPED_COUNT: "10000"
         run: cargo test --all-targets
 
   # The one verdict every pull request reports: did every needed job pass or skip.

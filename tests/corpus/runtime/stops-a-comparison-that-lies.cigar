@@ -1,0 +1,6 @@
+strength medium
+# A comparison that lies: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+record V { x: Int }
+impl Ord for V { pull cmp(self, other: V) -> Int { snuff loose("x") } }
+exhale V { x: 1 } < V { x: 2 }

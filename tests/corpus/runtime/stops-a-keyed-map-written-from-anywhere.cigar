@@ -1,0 +1,7 @@
+strength medium
+# A keyed map written from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll m: Map<Int, Int> = {}
+m[1] = loose("text")
+stick n: Int = m[1]
+exhale type_of(n)

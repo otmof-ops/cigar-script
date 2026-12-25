@@ -1131,7 +1131,14 @@ impl Own<'_> {
                 } else {
                     self.once.remove(name);
                 }
-                let owned_by_name = !name.starts_with("__cg_");
+                // The name an arm of a `match` gives the value matched
+                // (`left => ...`) is that value under one more name the
+                // lowering needed in between: nothing is stored or given.
+                let arm_of = match &value.kind {
+                    ExprKind::Ident(v) if v.starts_with("__cg_m") => Some(v.clone()),
+                    _ => None,
+                };
+                let owned_by_name = !name.starts_with("__cg_") && arm_of.is_none();
                 if name.starts_with("__cg_v") {
                     // `snuff x` with a result type is lowered through a
                     // temporary: returning a borrow.
@@ -1167,6 +1174,21 @@ impl Own<'_> {
                     self.heavy.remove(name);
                 }
                 self.note_part(name, span.start, value.span);
+                if let Some(matched) = arm_of {
+                    // What the value matched is a part of, the name is too.
+                    if self.borrowed.contains(&matched) {
+                        self.borrowed.insert(name.clone());
+                        if let Some(of) = self.borrowed_parts.get(&matched).cloned() {
+                            self.borrowed_parts.insert(name.clone(), of);
+                        }
+                    }
+                    if let Some((of, sp)) = self.closures.get(&matched).cloned() {
+                        if of.len() == 1 && self.heavy.contains(&of[0]) {
+                            self.part_names.insert(name.clone(), of[0].clone());
+                            self.closures.insert(name.clone(), (of, sp));
+                        }
+                    }
+                }
                 true
             }
             Stmt::Assign {

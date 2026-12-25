@@ -1,0 +1,7 @@
+strength medium
+# Later stick, builtin, through a name: the value is not what the type says, and it stops where it meets the type.
+pull f(t: Text) -> Text { snuff t }
+pull g() -> Text { stick x = str(1)
+snuff f(x) }
+stick str = pack(x) => 5
+exhale type_of(g())

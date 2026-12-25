@@ -1,0 +1,6 @@
+strength medium
+# A generic that lies, into a parameter: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull pick<T>(x: T) -> T { snuff loose("text") }
+pull f(n: Int) -> Int { snuff n }
+exhale type_of(f(pick(1)))

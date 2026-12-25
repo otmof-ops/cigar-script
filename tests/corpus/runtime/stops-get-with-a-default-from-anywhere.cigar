@@ -1,0 +1,6 @@
+strength medium
+# Get with a default from anywhere: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+stick m: Map<Text, Int> = {a: 1}
+stick n: Int = m.get("b", loose("t"))
+exhale type_of(n)

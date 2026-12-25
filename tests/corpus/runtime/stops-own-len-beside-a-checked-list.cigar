@@ -1,0 +1,6 @@
+strength medium
+# Own len beside a checked list: the value is not what the type says, and it stops where it meets the type.
+pull len(x: Any) -> Int { snuff 0 }
+pull loose(v: Any) -> Any { snuff v }
+stick n: List<Int> = loose(["a"])
+exhale type_of(n[0])

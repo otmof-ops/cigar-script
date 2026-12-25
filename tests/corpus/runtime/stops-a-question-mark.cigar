@@ -1,0 +1,9 @@
+strength medium
+# A question mark: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+pull r(x: Any) -> Result<Int, Text> { snuff Ok(x) }
+pull q() -> Result<Int, Text> { stick v = r(loose("text"))?
+stick k: Int = v
+exhale type_of(k)
+snuff Ok(k) }
+q()

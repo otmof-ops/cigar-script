@@ -1,0 +1,7 @@
+strength medium
+# A pipe into a method: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll xs: List<Int> = [1]
+loose("text") >> xs.push()
+stick n: Int = xs[1]
+exhale type_of(n)

@@ -1,0 +1,3 @@
+Result.Ok(value: 2) Result.Err(error: "odd")
+Result.Ok(value: 3) Result.Err(error: "odd")
+Result.Ok(value: 3) Result.Err(error: "odd")

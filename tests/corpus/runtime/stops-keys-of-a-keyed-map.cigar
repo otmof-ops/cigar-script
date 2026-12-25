@@ -1,0 +1,7 @@
+strength medium
+# Keys of a keyed map: the value is not what the type says, and it stops where it meets the type.
+pull loose(v: Any) -> Any { snuff v }
+roll m: Map<Int, Int> = {}
+m[loose("k")] = 1
+for k in m { stick n: Int = k
+exhale type_of(n) }
