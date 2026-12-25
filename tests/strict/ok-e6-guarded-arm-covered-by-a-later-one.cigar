@@ -1,0 +1,11 @@
+strength medium
+# Where the guard does not hold, the arm after it takes the value.
+enum E { A, B(Int) }
+pull g(e: E) -> Int {
+  match e {
+    A => { snuff 1 }
+    B(n) if n > 1 => { snuff n }
+    B(n) => { snuff 0 }
+  }
+}
+exhale g(E.B(0)), g(E.B(5)), g(E.A)

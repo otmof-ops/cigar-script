@@ -1,0 +1,11 @@
+strength medium
+# A pattern names a record; what it takes out of an untyped value is not believed.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+match loose({__record: "P", a: "t"}) {
+  P { a } => {
+    stick k: Int = a
+    exhale type_of(k)
+  }
+  _ => exhale 0
+}

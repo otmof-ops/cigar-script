@@ -1,0 +1,10 @@
+strength medium
+# A snuff in each arm of a match.
+pull pick(n: Int) {
+  match n {
+    0 => snuff "zero"
+    _ => snuff n
+  }
+}
+stick k: Int = pick(0)
+exhale type_of(k)

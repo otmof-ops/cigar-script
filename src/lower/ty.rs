@@ -208,16 +208,37 @@ fn named(name: &str, args: Vec<Ty>, params: &[String], names: &dyn Names) -> Res
 
 /// The run-time descriptor of a type, as CigScript map literal text.
 pub fn descriptor(t: &Ty) -> String {
+    descriptor_with(t, &[], &|_| "{k: \"any\"}".to_string())
+}
+
+/// [`descriptor`], inside the declaration of a type with the parameters
+/// `params`: a parameter is `arg(i)`, the text that stands for whatever its
+/// `i`th argument is.
+pub fn descriptor_with(t: &Ty, params: &[String], arg: &dyn Fn(usize) -> String) -> String {
+    let go = |t: &Ty| descriptor_with(t, params, arg);
+    // A generic record or enum says what it is of, so that a test can look
+    // at the parts whose type is a parameter.
+    let of = |kind: &str, n: &str, a: &[Ty]| {
+        if a.is_empty() {
+            format!("{{k: \"{kind}\", name: \"{n}\"}}")
+        } else {
+            let args: Vec<String> = a.iter().map(go).collect();
+            format!(
+                "{{k: \"{kind}\", name: \"{n}\", args: [{}]}}",
+                args.join(", ")
+            )
+        }
+    };
     match t {
+        Ty::Param(p) => match params.iter().position(|x| x == p) {
+            Some(i) => arg(i),
+            None => "{k: \"any\"}".into(),
+        },
         // A map with keys that are not text, and a set, are held in cig maps
         // keyed by `hash()`: not checked by shape.
-        Ty::Any
-        | Ty::Param(_)
-        | Ty::Never
-        | Ty::Bytes
-        | Ty::Channel(_)
-        | Ty::KeyMap(..)
-        | Ty::Set(_) => "{k: \"any\"}".into(),
+        Ty::Any | Ty::Never | Ty::Bytes | Ty::Channel(_) | Ty::KeyMap(..) | Ty::Set(_) => {
+            "{k: \"any\"}".into()
+        }
         Ty::Null => "{k: \"null\"}".into(),
         Ty::Bool => "{k: \"bool\"}".into(),
         Ty::Int => "{k: \"int\"}".into(),
@@ -230,12 +251,12 @@ pub fn descriptor(t: &Ty) -> String {
                 s.name()
             )
         }
-        Ty::List(e) | Ty::ListView(e) => format!("{{k: \"list\", of: {}}}", descriptor(e)),
-        Ty::Map(v) => format!("{{k: \"map\", of: {}}}", descriptor(v)),
-        Ty::Opt(v) => format!("{{k: \"opt\", of: {}}}", descriptor(v)),
+        Ty::List(e) | Ty::ListView(e) => format!("{{k: \"list\", of: {}}}", go(e)),
+        Ty::Map(v) => format!("{{k: \"map\", of: {}}}", go(v)),
+        Ty::Opt(v) => format!("{{k: \"opt\", of: {}}}", go(v)),
         Ty::Fn(..) => "{k: \"fn\"}".into(),
-        Ty::Record(n, _) => format!("{{k: \"record\", name: \"{n}\"}}"),
-        Ty::Enum(n, _) => format!("{{k: \"enum\", name: \"{n}\"}}"),
+        Ty::Record(n, a) => of("record", n, a),
+        Ty::Enum(n, a) => of("enum", n, a),
     }
 }
 

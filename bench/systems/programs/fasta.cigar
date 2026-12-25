@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# fasta N: three DNA sequences in FASTA form, 60 letters a line: 2N letters of one repeated string, then 3N and
+# 5N letters drawn by a linear congruential generator from two tables of cumulative probabilities.
+strength full
+
+stick WIDTH: Int = 60
+stick ALU: Text = ("GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGA" +
+    "CCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCA" +
+    "GCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCC" +
+    "AGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA")
+stick IUB_LETTERS: List<Text> = ["a", "c", "g", "t", "B", "D", "H", "K", "M", "N", "R", "S", "V", "W", "Y"]
+stick IUB_WEIGHTS: List<Float> = [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02]
+stick HOMO_LETTERS: List<Text> = ["a", "c", "g", "t"]
+stick HOMO_WEIGHTS: List<Float> = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008]
+
+pull repeat(header: Text, text: Text, total: Int) {
+  stick letters: List<Text> = text.chars()
+  stick len: Int = letters.len()
+  roll at: Int = 0
+  roll count: Int = total
+  exhale header
+  while count > 0 {
+    stick width: Int = math.min(count, WIDTH)
+    roll line: List<Text> = []
+    for i in 0..width {
+      line.push(letters[at])
+      at += 1
+      if at == len {
+        at = 0
+      }
+    }
+    exhale line.join("")
+    count -= width
+  }
+}
+
+# The generator's state goes in and comes out: a function cannot write a name of the file's.
+pull draw(header: Text, borrow letters: List<Text>, borrow weights: List<Float>, total: Int, seed_in: Int) -> Int {
+  stick kinds: Int = letters.len()
+  roll cumulative: List<Float> = []
+  roll sum: Float = 0.0
+  for i in 0..kinds {
+    sum += weights[i]
+    cumulative.push(sum)
+  }
+  roll seed: Int = seed_in
+  roll count: Int = total
+  exhale header
+  while count > 0 {
+    stick width: Int = math.min(count, WIDTH)
+    roll line: List<Text> = []
+    for i in 0..width {
+      seed = (seed * 3877 + 29573) % 139968
+      stick r: Float = float(seed) / 139968.0
+      roll pick: Int = kinds - 1
+      for k in 0..(kinds - 1) {
+        if r < cumulative[k] {
+          pick = k
+          break
+        }
+      }
+      line.push(letters[pick])
+    }
+    exhale line.join("")
+    count -= width
+  }
+  snuff seed
+}
+
+stick n: Int = int(args.get(0, "1000"))
+repeat(">ONE Homo sapiens alu", ALU, n * 2)
+stick seed: Int = draw(">TWO IUB ambiguity codes", IUB_LETTERS, IUB_WEIGHTS, n * 3, 42)
+_ = draw(">THREE Homo sapiens frequency", HOMO_LETTERS, HOMO_WEIGHTS, n * 5, seed)

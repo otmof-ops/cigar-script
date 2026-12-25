@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# json-lib FILE: read a JSON file into a value and write it back, with the standard library's `json`.
+# What a CigarScript program would do; not the same algorithm as the other sides' own parsers, and kept
+# apart from them in every table for that reason: the parser here is the runtime's compiled code.
+strength full
+
+stick file: Text = fs.read_text(args[0])
+stick root: Any = json.parse(file)
+exhale json.stringify(root)

@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# hashmap N: N inserts of generated keys, N lookups that hit and N that miss, then every other key removed.
+# Prints the size after the inserts, the sum of the values found, the misses that hit, and the size at the end.
+strength full
+
+pull next_key(x: Int) -> Int {
+  snuff (x * 1103515245 + 12345) % 2147483648
+}
+
+stick n: Int = int(args.get(0, "1000"))
+roll m: Map<Int, Int> = {}
+roll x: Int = 42
+for i in 0..n {
+  x = next_key(x)
+  m[x] = i
+}
+exhale m.len()
+roll sum: Int = 0
+roll wrong: Int = 0
+x = 42
+for i in 0..n {
+  x = next_key(x)
+  stick hit: Int? = m.get(x)
+  if hit != null {
+    sum += hit
+  }
+  if m.has(x + 2147483648) {
+    wrong += 1
+  }
+}
+exhale sum
+exhale wrong
+x = 42
+for i in 0..n {
+  x = next_key(x)
+  if i % 2 == 0 {
+    m.remove(x)
+  }
+}
+exhale m.len()

@@ -1,2 +1,2 @@
 E1210
-open returns should be Int and is Text "text"
+open: b should be Box<Int> and is Box: value.v is Text "text", not Int

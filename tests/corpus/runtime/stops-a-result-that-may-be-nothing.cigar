@@ -1,0 +1,7 @@
+strength medium
+# The body falls off its end when the loop runs no time: the result is an Int or null.
+pull first(xs: List<Int>) {
+  for x in xs { snuff x }
+}
+stick k: Int = first([])
+exhale type_of(k)

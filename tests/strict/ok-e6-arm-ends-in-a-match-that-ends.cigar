@@ -1,0 +1,15 @@
+strength medium
+# The arm's last statement is a `match` whose every arm gives a result.
+enum E { A, B(Int) }
+pull g(e: E) -> Int {
+  match e {
+    A => { snuff 1 }
+    B(n) => {
+      match n {
+        0 => { snuff 10 }
+        _ => { snuff n }
+      }
+    }
+  }
+}
+exhale g(E.B(0))

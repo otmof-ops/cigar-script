@@ -1,2 +1,2 @@
 E1210
-k should be Int and is Text "text"
+b should be Box<Int> and is Box: b.v is Text "text", not Int

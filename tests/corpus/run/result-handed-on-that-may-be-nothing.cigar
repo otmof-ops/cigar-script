@@ -1,0 +1,30 @@
+strength medium
+
+record P { x: Int }
+
+# `g` can fall off its end: what it gives is an Int or null, and so is what `f` hands on.
+pull g(n: Int) { if n > 0 { snuff 1 } }
+pull f(n: Int) { snuff g(n) }
+
+# The same with a record and a second way out.
+pull one(n: Int) { if n > 0 { snuff P { x: 1 } } }
+pull two(n: Int) {
+  if n > 5 { snuff P { x: 2 } }
+  snuff one(n)
+}
+
+# And through three functions that call each other.
+pull a(n: Int) { if n > 0 { snuff "t" } }
+pull b(n: Int) { snuff c(n) }
+pull c(n: Int) {
+  if n == 3 { snuff b(1) }
+  snuff a(n)
+}
+
+stick k: Int? = f(0)
+stick j: Int? = f(1)
+stick p: P? = two(0)
+stick q: P? = two(9)
+stick t: Text? = b(0)
+stick u: Text? = b(3)
+exhale k, j, p, q, t, u

@@ -213,11 +213,20 @@ impl Ck<'_> {
     /// call opens at the object, and the text between the parts becomes
     /// `, `, with its line breaks kept.
     fn call_shape(&mut self, f: &str, object: &Expr, parts: &[&Expr], end: usize) {
+        // Where the last part ends the statement (`m[k] = v`), the `)` is
+        // the call's own closing: a helper declared at the statement's end
+        // (a check of a part) comes after it, not inside the call.
+        let last = parts.last().map_or(object.span.end, |p| p.span.end);
+        let closes = last == end;
         self.resolutions.push(Resolution::Wrap {
             start: object.span.start,
-            end: object.span.end,
+            end: if closes { end } else { object.span.end },
             pre: format!("{f}("),
-            post: String::new(),
+            post: if closes {
+                self.gap_tail(last, end)
+            } else {
+                String::new()
+            },
         });
         let mut from = object.span.end;
         for p in parts {
@@ -229,12 +238,14 @@ impl Ck<'_> {
             });
             from = p.span.end;
         }
-        let tail = self.gap_tail(from, end);
-        self.resolutions.push(Resolution::Rename {
-            start: from,
-            end,
-            text: tail,
-        });
+        if !closes {
+            let tail = self.gap_tail(from, end);
+            self.resolutions.push(Resolution::Rename {
+                start: from,
+                end,
+                text: tail,
+            });
+        }
     }
 
     /// The text between two parts in the file as written, as `, ` with its

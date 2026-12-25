@@ -1,0 +1,12 @@
+strength medium
+# Two functions that call each other, one ending in a number and one in a text.
+pull even(n: Int) {
+  if n == 0 { snuff 1 }
+  snuff odd(n - 1)
+}
+pull odd(n: Int) {
+  if n == 0 { snuff "text" }
+  snuff even(n - 1)
+}
+stick k: Int = even(1)
+exhale type_of(k)

@@ -1,0 +1,2 @@
+E1210
+m should be Maybe<Int> and is Maybe.Some: m._0 is Text "text", not Int

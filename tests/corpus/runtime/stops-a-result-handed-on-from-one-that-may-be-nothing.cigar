@@ -1,0 +1,6 @@
+strength medium
+# `g` can fall off its end, so it gives an Int or null, and so does `f`, which hands it on.
+pull g(n: Int) { if n > 0 { snuff 1 } }
+pull f(n: Int) { snuff g(n) }
+stick k: Int = f(0)
+exhale k

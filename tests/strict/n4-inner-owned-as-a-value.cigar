@@ -1,0 +1,10 @@
+strength full
+# The `eat` named here is the one inside, with an `owned` parameter.
+record Bag { items: List<Int> }
+pull outer() -> Int {
+  pull eat(owned b: Bag) -> Int { snuff b.items.len() }
+  stick f = eat
+  snuff f(Bag { items: [1] })
+}
+pull eat(borrow b: Bag) -> Int { snuff b.items.len() }
+exhale outer()

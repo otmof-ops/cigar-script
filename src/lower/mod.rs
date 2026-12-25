@@ -12,6 +12,7 @@ mod derive;
 mod impls;
 mod json;
 mod keyed;
+mod shapes;
 mod standard;
 pub use impls::SELF;
 pub use standard::{arith_op, ARITH};
@@ -576,12 +577,51 @@ impl<'a> L<'a> {
                     j = n;
                     continue;
                 }
+                // An operator at a line's end goes on with the next line,
+                // as cig reads it: what the lowering writes after the
+                // statement goes after the whole value (#59).
+                if matches!(self.k(j), T::Newline)
+                    && j > i
+                    && Self::goes_on(self.k(j - 1))
+                    && !matches!(self.k(n), T::LBrace)
+                {
+                    j = n;
+                    continue;
+                }
                 return j;
             }
             j += 1;
         }
         limit
     }
+    /// Does a line that ends in this token go on with the next one?
+    fn goes_on(k: &T) -> bool {
+        matches!(
+            k,
+            T::Assign
+                | T::PlusAssign
+                | T::MinusAssign
+                | T::StarAssign
+                | T::SlashAssign
+                | T::Plus
+                | T::Minus
+                | T::Star
+                | T::Slash
+                | T::Percent
+                | T::EqEq
+                | T::NotEq
+                | T::Lt
+                | T::LtEq
+                | T::Gt
+                | T::GtEq
+                | T::Coalesce
+                | T::Pipe
+                | T::And
+                | T::Or
+                | T::DotDot
+        )
+    }
+
     /// Can the token at `i` end an expression (so a `{` after it opens a
     /// block, not a map)?
     fn ends_expr(&self, i: usize) -> bool {
@@ -2425,10 +2465,12 @@ impl<'a> L<'a> {
                             self.e.blank(self.src, self.sp(j + 1).start, self.sp(d).end);
                         }
                     }
+                    // A `pull str(...)` declares the file's own, and the
+                    // checker puts a call back where `str` means that one.
                     if name == "str"
                         && self.show
                         && matches!(self.k(j + 1), T::LParen)
-                        && !matches!(self.k(j.wrapping_sub(1)), T::Dot | T::SafeDot)
+                        && !matches!(self.k(j.wrapping_sub(1)), T::Dot | T::SafeDot | T::Pull)
                     {
                         self.e.replace(self.sp(j).start, self.sp(j).end, "_cg_show");
                     }
@@ -3899,24 +3941,9 @@ impl<'a> L<'a> {
             text.push_str(&json::specs(&self.prog));
             text.push_str(json::JSON);
         }
-        // Each record's field types, for the path a boundary failure names.
-        let rdescs: Vec<String> = self
-            .prog
-            .records
-            .iter()
-            .map(|(n, r)| {
-                let fields: Vec<String> = r
-                    .fields
-                    .iter()
-                    .map(|(f, t)| format!("{f}: {}", ty::descriptor(t)))
-                    .collect();
-                format!("{n}: {{{}}}", fields.join(", "))
-            })
-            .collect();
-        text.push_str(&format!(
-            "pull _cg_rdescs() {{ snuff {{{}}} }}\n",
-            rdescs.join(", ")
-        ));
+        // What each record and enum holds: the tests that look inside a
+        // value, and the tables for the path a boundary failure names.
+        text.push_str(&shapes::shapes(&self.prog));
         for (fname, m) in self.opts.modules.borrow().iter() {
             let (body, decls) = match &m.open {
                 Some((b, d)) if self.opts.open => (b, d),
@@ -4044,8 +4071,10 @@ impl<'a> L<'a> {
 /// or a layer picks one.
 pub fn type_test(t: &Ty, v: &str) -> String {
     match t {
-        Ty::Record(n, _) => format!("_cg_is_record({v}, \"{n}\")"),
-        Ty::Enum(n, _) => format!("_cg_is_enum({v}, \"{n}\")"),
+        // By the name alone as written; a program that leaves checks out
+        // has these turned into the tests of the whole value (`shapes`).
+        Ty::Record(n, _) => format!("_cg_named_record({v}, \"{n}\", null)"),
+        Ty::Enum(n, _) => format!("_cg_named_enum({v}, \"{n}\", null)"),
         Ty::Text | Ty::Path => format!("type_of({v}) == \"string\""),
         Ty::Int | Ty::Sized(_) => format!("type_of({v}) == \"int\""),
         Ty::Float => format!("type_of({v}) == \"float\""),
@@ -4189,7 +4218,7 @@ pub fn guard_with(var: &str, t: &Ty, what: &str, quick: bool) -> String {
 }
 
 /// `_cg_fits` for a plain type, as an expression over `type_of`.
-fn quick_test(var: &str, t: &Ty) -> Option<String> {
+pub(crate) fn quick_test(var: &str, t: &Ty) -> Option<String> {
     let is = |k: &str| format!("type_of({var}) == \"{k}\"");
     Some(match t {
         Ty::Int => is("int"),

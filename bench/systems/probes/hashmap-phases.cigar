@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# hashmap-phases N PHASES: `hashmap`'s three phases, stopped after the first (N inserts), the second (2N
+# lookups more) or the third (N / 2 removals more). run.py counts the three and subtracts, so the paper can
+# say what an insert, a lookup and a removal each cost. Not one of the set: `programs/hashmap.cigar` is.
+strength full
+
+pull next_key(x: Int) -> Int {
+  snuff (x * 1103515245 + 12345) % 2147483648
+}
+
+stick n: Int = int(args.get(0, "1000"))
+stick phases: Int = int(args.get(1, "3"))
+roll m: Map<Int, Int> = {}
+roll x: Int = 42
+for i in 0..n {
+  x = next_key(x)
+  m[x] = i
+}
+roll sum: Int = 0
+roll wrong: Int = 0
+if phases >= 2 {
+  x = 42
+  for i in 0..n {
+    x = next_key(x)
+    stick hit: Int? = m.get(x)
+    if hit != null {
+      sum += hit
+    }
+    if m.has(x + 2147483648) {
+      wrong += 1
+    }
+  }
+}
+if phases >= 3 {
+  x = 42
+  for i in 0..n {
+    x = next_key(x)
+    if i % 2 == 0 {
+      m.remove(x)
+    }
+  }
+}
+exhale m.len(), sum, wrong

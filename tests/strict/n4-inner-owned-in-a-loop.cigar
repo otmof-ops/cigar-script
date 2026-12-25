@@ -1,0 +1,13 @@
+strength full
+# Given to the inner `eat` on every turn.
+record Bag { items: List<Int> }
+pull outer() -> Int {
+  pull eat(owned b: Bag) -> Int { snuff b.items.len() }
+  stick bag = Bag { items: [1] }
+  for i in 0..2 {
+    stick n = eat(bag)
+  }
+  snuff 1
+}
+pull eat(borrow b: Bag) -> Int { snuff b.items.len() }
+exhale outer()

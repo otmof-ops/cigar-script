@@ -1,0 +1,5 @@
+strength full
+# The same name given at the top level by a `stick`.
+stick type_of = pack(v: Any) => "int"
+stick n: Int = 1
+exhale n

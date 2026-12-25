@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# ray-tracer N: an N by N picture of five spheres under one light: a ray a point, a shadow ray at each hit,
+# mirror bounces three deep. Prints N and a checksum of the picture's red, green and blue values (0 to 255).
+strength full
+
+record Vec { x: Float, y: Float, z: Float }
+record Sphere { center: Vec, radius: Float, color: Vec, mirror: Float }
+
+pull add(borrow a: Vec, borrow b: Vec) -> Vec {
+  snuff Vec { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pull sub(borrow a: Vec, borrow b: Vec) -> Vec {
+  snuff Vec { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pull scale(borrow a: Vec, k: Float) -> Vec {
+  snuff Vec { x: a.x * k, y: a.y * k, z: a.z * k }
+}
+
+pull dot(borrow a: Vec, borrow b: Vec) -> Float {
+  snuff a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pull unit(borrow a: Vec) -> Vec {
+  snuff scale(a, 1.0 / math.sqrt(dot(a, a)))
+}
+
+stick SCENE: List<Sphere> = [
+  Sphere { center: Vec { x: 0.0, y: -1000.0, z: -20.0 }, radius: 996.0, color: Vec { x: 0.6, y: 0.6, z: 0.6 }, mirror: 0.2 },
+  Sphere { center: Vec { x: 0.0, y: 0.0, z: -20.0 }, radius: 4.0, color: Vec { x: 1.0, y: 0.3, z: 0.3 }, mirror: 0.4 },
+  Sphere { center: Vec { x: 6.0, y: -1.0, z: -16.0 }, radius: 3.0, color: Vec { x: 0.3, y: 1.0, z: 0.4 }, mirror: 0.3 },
+  Sphere { center: Vec { x: -6.5, y: -1.5, z: -15.0 }, radius: 2.5, color: Vec { x: 0.3, y: 0.4, z: 1.0 }, mirror: 0.5 },
+  Sphere { center: Vec { x: 1.5, y: -3.0, z: -11.0 }, radius: 1.0, color: Vec { x: 1.0, y: 0.9, z: 0.2 }, mirror: 0.0 }
+]
+stick LIGHT: Vec = Vec { x: -12.0, y: 18.0, z: 4.0 }
+
+# the distance along the ray to the sphere, or a negative number when it misses
+pull hit(borrow s: Sphere, borrow from: Vec, borrow dir: Vec) -> Float {
+  stick oc: Vec = sub(from, s.center)
+  stick b: Float = dot(oc, dir)
+  stick c: Float = dot(oc, oc) - s.radius * s.radius
+  stick disc: Float = b * b - c
+  if disc < 0.0 {
+    snuff -1.0
+  }
+  stick root: Float = math.sqrt(disc)
+  roll t: Float = -b - root
+  if t > 0.001 {
+    snuff t
+  }
+  t = -b + root
+  if t > 0.001 {
+    snuff t
+  }
+  snuff -1.0
+}
+
+pull trace(borrow from: Vec, borrow dir: Vec, depth: Int) -> Vec {
+  roll nearest: Float = 1e30
+  roll found: Int = -1
+  for i in 0..SCENE.len() {
+    stick t: Float = hit(SCENE[i], from, dir)
+    if t > 0.0 and t < nearest {
+      nearest = t
+      found = i
+    }
+  }
+  if found < 0 {
+    stick sky: Float = 0.5 * (dir.y + 1.0)
+    snuff Vec { x: 1.0 - 0.5 * sky, y: 1.0 - 0.3 * sky, z: 1.0 }
+  }
+  stick s = SCENE[found]
+  stick point: Vec = add(from, scale(dir, nearest))
+  stick normal: Vec = unit(sub(point, s.center))
+  stick to_light: Vec = unit(sub(LIGHT, point))
+  roll shade: Float = dot(normal, to_light)
+  if shade < 0.0 {
+    shade = 0.0
+  }
+  for i in 0..SCENE.len() {
+    if hit(SCENE[i], point, to_light) > 0.0 {
+      shade = 0.0
+      break
+    }
+  }
+  roll color: Vec = scale(s.color, 0.15 + 0.85 * shade)
+  if depth > 0 and s.mirror > 0.0 {
+    stick bounce: Vec = sub(dir, scale(normal, 2.0 * dot(dir, normal)))
+    stick seen: Vec = trace(point, bounce, depth - 1)
+    color = add(scale(color, 1.0 - s.mirror), scale(seen, s.mirror))
+  }
+  snuff color
+}
+
+pull shade_of(c: Float) -> Int {
+  snuff math.floor(math.clamp(c, 0.0, 1.0) * 255.0 + 0.5)
+}
+
+stick n: Int = int(args.get(0, "64"))
+stick size: Float = float(n)
+stick eye: Vec = Vec { x: 0.0, y: 1.0, z: 6.0 }
+roll sum: Int = 0
+for y in 0..n {
+  for x in 0..n {
+    stick u: Float = (float(x) + 0.5) / size * 2.0 - 1.0
+    stick v: Float = 1.0 - (float(y) + 0.5) / size * 2.0
+    stick color: Vec = trace(eye, unit(Vec { x: u, y: v, z: -2.0 }), 3)
+    sum = (sum * 31 + shade_of(color.x)) % 1000000007
+    sum = (sum * 31 + shade_of(color.y)) % 1000000007
+    sum = (sum * 31 + shade_of(color.z)) % 1000000007
+  }
+}
+exhale n
+exhale sum

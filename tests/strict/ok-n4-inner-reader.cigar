@@ -1,0 +1,9 @@
+strength full
+# The `touch` called here only reads; the one that writes is another function.
+pull touch(borrow xs: List<Int>) { xs.push(1) }
+pull outer() -> Int {
+  pull touch(borrow xs: List<Int>) -> Int { snuff xs.len() }
+  stick ys: List<Int> = [1]
+  snuff touch(ys)
+}
+exhale outer()

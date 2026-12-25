@@ -1,0 +1,58 @@
+strength medium
+
+enum Maybe<T> { Some(T), None }
+
+pull half(n: Int) -> Result<Int, Text> {
+  if n % 2 == 1 { snuff Err("odd") }
+  snuff Ok(n)
+}
+
+pull risky(x: Int) -> Int {
+  if x == 0 { cough "zero" }
+  snuff x
+}
+
+# The name an arm gives what a variant carries has the type the value's own type says: an Int here.
+stick m: Maybe<Int> = Maybe.Some(1)
+match m {
+  Some(v) => {
+    stick k: Int = v
+    exhale k + 1
+  }
+  None => exhale 0
+}
+
+# The same for a Result, both ways.
+for n in [4, 3] {
+  match half(n) {
+    Ok(v) => {
+      stick k: Int = v
+      exhale k + 1
+    }
+    Err(e) => {
+      stick t: Text = e
+      exhale t.upper()
+    }
+  }
+}
+
+# And for what `attempt` gives.
+match attempt(risky(1)) {
+  Ok(v) => {
+    stick k: Int = v
+    exhale k + 1
+  }
+  Err(e) => exhale "coughed"
+}
+
+# Over a value nobody typed the name is an Any, checked where it meets a type.
+pull open(m: Any) -> Int {
+  match m {
+    Some(v) => {
+      stick k: Int = v
+      snuff k
+    }
+    _ => { snuff 0 }
+  }
+}
+exhale open(Maybe.Some(3)), open(Maybe.None)

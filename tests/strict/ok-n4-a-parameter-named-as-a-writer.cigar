@@ -1,0 +1,8 @@
+strength medium
+# `touch` is the parameter here.
+pull touch(xs: List<Int>) { xs.push(1) }
+pull outer(touch: (List<Int>) -> Int) -> Int {
+  stick ys: List<Int> = [1]
+  snuff touch(ys)
+}
+exhale outer(pack(v: List<Int>) => v.len())

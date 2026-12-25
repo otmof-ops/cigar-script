@@ -1,0 +1,11 @@
+strength medium
+# A name `exit` given inside one function leaves cig's where another calls it.
+pull other() -> Int {
+  stick exit = 3
+  snuff exit
+}
+pull g(n: Int) -> Int {
+  if n > 0 { snuff 1 }
+  exit(0)
+}
+exhale g(1), other()

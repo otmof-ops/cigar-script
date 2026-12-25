@@ -1,0 +1,11 @@
+strength medium
+# cig's `exit` ends the program: the body does not fall off its end, and a value tested for null before it is not null after.
+pull g(n: Int) -> Int {
+  if n > 0 { snuff 1 }
+  exit(0)
+}
+pull need(v: Int?) -> Int {
+  if v == null { exit(1) }
+  snuff v
+}
+exhale g(1), need(2)

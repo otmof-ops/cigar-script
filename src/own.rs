@@ -153,6 +153,7 @@ fn walk(
         binding_pack: false,
         pack_gave: false,
         repeats: false,
+        names: Vec::new(),
     };
     if !medium {
         // What the file's own statements declare with a value a binding
@@ -177,17 +178,7 @@ fn walk(
                 if f.name.starts_with("_cg_") {
                     continue;
                 }
-                let mut all = Vec::new();
-                block_names(&f.body.stmts, &mut all);
-                let mut own = HashSet::new();
-                declared_names(&f.body.stmts, &mut own);
-                let mut caps: Vec<String> = Vec::new();
-                for n in all {
-                    if !f.params.contains(&n) && !own.contains(&n) && !caps.contains(&n) {
-                        caps.push(n);
-                    }
-                }
-                reads.insert(f.name.clone(), (caps, f.span));
+                reads.insert(f.name.clone(), (reads_of(f), f.span));
             }
         }
         loop {
@@ -286,6 +277,48 @@ struct Own<'a> {
     /// The function value about to be walked is handed to a method that
     /// runs it for every item.
     repeats: bool,
+    /// The blocks around the statement being read, innermost last: the
+    /// names each has declared so far, and its functions.
+    names: Vec<Names>,
+}
+
+/// What a block brings: the variables declared in it up to the statement
+/// being read, and its `pull`s by where each starts (a `pull` is there from
+/// the block's first statement on).
+#[derive(Default)]
+struct Names {
+    vars: HashSet<String>,
+    pulls: HashMap<String, usize>,
+}
+
+/// What a name means where it stands.
+enum Meant<'a> {
+    /// A variable: a function value at most, which carries no modes.
+    Variable,
+    /// The function written in the nearest block around.
+    Function(&'a types::FnSig),
+    /// Nothing of the file's that a block declares: a module's function by
+    /// its key (`plan.take`, or `take` brought in by `use`), or a built-in.
+    Other,
+}
+
+/// The names a function reads from around it, and where it is written.
+type Reads = (Vec<String>, Span);
+
+/// The names a function reads that are not its own: not a parameter, and
+/// not declared in its body.
+fn reads_of(f: &FnDecl) -> Vec<String> {
+    let mut all = Vec::new();
+    block_names(&f.body.stmts, &mut all);
+    let mut own = HashSet::new();
+    declared_names(&f.body.stmts, &mut own);
+    let mut caps: Vec<String> = Vec::new();
+    for n in all {
+        if !f.params.contains(&n) && !own.contains(&n) && !caps.contains(&n) {
+            caps.push(n);
+        }
+    }
+    caps
 }
 
 /// Where a loop's `break` and `continue` leave the moves.
@@ -988,12 +1021,99 @@ impl Own<'_> {
     /// A run of statements. False when the path ends inside it (`snuff`,
     /// `cough`, `break`, `continue`): nothing after it runs.
     fn stmts(&mut self, ss: &[Stmt], moved: &mut Moved) -> bool {
-        for s in ss {
-            if !self.stmt(s, moved) {
-                return false;
+        let pulls = ss
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Pull(f) => Some((f.name.clone(), f.span.start)),
+                _ => None,
+            })
+            .collect();
+        // A function written inside another borrows the names it reads
+        // from around it, as a function value bound to a name does: it is
+        // there from the block's first statement on. (The file's own are
+        // read before the walk starts, with what each calls.)
+        let inner = !self.medium && !self.names.is_empty();
+        let mut before: Vec<(String, Option<Reads>)> = Vec::new();
+        if inner {
+            for s in ss {
+                if let Stmt::Pull(f) = s {
+                    let was = self.closures.insert(f.name.clone(), (reads_of(f), f.span));
+                    before.push((f.name.clone(), was));
+                }
             }
         }
-        true
+        self.names.push(Names {
+            vars: HashSet::new(),
+            pulls,
+        });
+        let flows = ss.iter().all(|s| self.stmt(s, moved));
+        self.names.pop();
+        for (name, was) in before.into_iter().rev() {
+            match was {
+                Some(c) => self.closures.insert(name, c),
+                None => self.closures.remove(&name),
+            };
+        }
+        flows
+    }
+
+    /// The names `vars` are declared for what `inside` reads: a function's
+    /// parameters, a loop's variable.
+    fn with_names<T>(&mut self, vars: &[String], inside: impl FnOnce(&mut Self) -> T) -> T {
+        self.names.push(Names {
+            vars: vars.iter().cloned().collect(),
+            pulls: HashMap::new(),
+        });
+        let out = inside(self);
+        self.names.pop();
+        out
+    }
+
+    /// What `name` means where the statement being read stands: the nearest
+    /// variable or function around. Two functions can have one name, and a
+    /// variable a function's: the tables by name alone hold only one.
+    fn meant(&self, name: &str) -> Meant<'_> {
+        for b in self.names.iter().rev() {
+            if b.vars.contains(name) {
+                return Meant::Variable;
+            }
+            if let Some(sig) = b.pulls.get(name).and_then(|at| self.prog.fns.get(at)) {
+                return Meant::Function(sig);
+            }
+        }
+        Meant::Other
+    }
+
+    /// The modes of the parameters of the function `key` means here.
+    fn modes_of(&self, key: &str) -> Option<Vec<Mode>> {
+        match self.meant(key) {
+            Meant::Variable => None,
+            Meant::Function(s) => Some(s.params.iter().map(|p| p.mode).collect()),
+            Meant::Other => self.modes.get(key).cloned(),
+        }
+    }
+
+    /// The declared type of parameter `i` of the function `key` means here.
+    fn param_ty(&self, key: &str, i: usize) -> Option<Ty> {
+        match self.meant(key) {
+            Meant::Variable => None,
+            Meant::Function(s) => s.params.get(i).and_then(|p| p.ty.clone()),
+            Meant::Other => self
+                .params
+                .get(key)
+                .and_then(|ps| ps.get(i))
+                .cloned()
+                .flatten(),
+        }
+    }
+
+    /// The declared result of the function `key` means here.
+    fn ret_of(&self, key: &str) -> Option<Ty> {
+        match self.meant(key) {
+            Meant::Variable => None,
+            Meant::Function(s) => s.ret.clone(),
+            Meant::Other => self.rets.get(key).cloned().flatten(),
+        }
     }
 
     /// A nested block: its moves end with it.
@@ -1043,7 +1163,7 @@ impl Own<'_> {
                     f == "_cg_channel"
                         || f.strip_prefix("_cg_new_")
                             .is_some_and(|r| !self.prog.is_copy(r))
-                        || matches!(self.rets.get(f), Some(Some(t)) if self.heavy_ty(t))
+                        || self.ret_of(f).is_some_and(|t| self.heavy_ty(&t))
                 }
                 _ => false,
             },
@@ -1052,9 +1172,9 @@ impl Own<'_> {
                     return self.is_heavy(receiver);
                 }
                 match &receiver.kind {
-                    ExprKind::Ident(l) => {
-                        matches!(self.rets.get(&format!("{l}.{name}")), Some(Some(t)) if self.heavy_ty(t))
-                    }
+                    ExprKind::Ident(l) => self
+                        .ret_of(&format!("{l}.{name}"))
+                        .is_some_and(|t| self.heavy_ty(&t)),
                     _ => false,
                 }
             }
@@ -1125,6 +1245,11 @@ impl Own<'_> {
                 self.pack_gave = false;
                 self.expr(value, moved);
                 self.binding_pack = false;
+                // From here on the name is this variable, whatever function
+                // has it too.
+                if let Some(b) = self.names.last_mut() {
+                    b.vars.insert(name.clone());
+                }
                 let gives = std::mem::take(&mut self.pack_gave);
                 if gives {
                     self.once.insert(name.clone());
@@ -1343,7 +1468,9 @@ impl Own<'_> {
                     Some(r) => self.part_names.insert(var.clone(), r.clone()),
                     None => None,
                 };
-                self.looping(&body.stmts, moved, Some(var));
+                self.with_names(std::slice::from_ref(var), |o| {
+                    o.looping(&body.stmts, moved, Some(var))
+                });
                 if of.is_some() {
                     match outer {
                         Some(r) => self.part_names.insert(var.clone(), r),
@@ -1397,7 +1524,8 @@ impl Own<'_> {
                     if let Some(v) = catch_var {
                         inner.remove(v);
                     }
-                    let h_flows = self.stmts(&h.stmts, &mut inner);
+                    let caught: Vec<String> = catch_var.iter().cloned().collect();
+                    let h_flows = self.with_names(&caught, |o| o.stmts(&h.stmts, &mut inner));
                     handled = inner.clone();
                     let mut ends: Vec<(Moved, String)> = Vec::new();
                     if body_flows {
@@ -1589,7 +1717,8 @@ impl Own<'_> {
             }
         }
         let mut moved = Moved::new();
-        self.stmts(&f.body.stmts, &mut moved);
+        let params: Vec<String> = f.params.iter().cloned().collect();
+        self.with_names(&params, |o| o.stmts(&f.body.stmts, &mut moved));
         self.borrowed = saved;
         self.heavy = saved_heavy;
         self.closures = saved_closures;
@@ -1801,19 +1930,12 @@ impl Own<'_> {
     /// Is parameter `i` of `key` declared as a copy type (#22 D3 (i))? An
     /// `owned` one then takes a copy, and the caller keeps its value.
     fn copy_param(&self, key: &str, i: usize) -> bool {
-        self.params
-            .get(key)
-            .and_then(|ps| ps.get(i))
-            .and_then(|t| t.as_ref())
-            .is_some_and(|t| self.prog.copy_type(t))
+        self.param_ty(key, i)
+            .is_some_and(|t| self.prog.copy_type(&t))
     }
 
     fn declared_heavy(&self, key: &str, i: usize) -> bool {
-        self.params
-            .get(key)
-            .and_then(|ps| ps.get(i))
-            .and_then(|t| t.as_ref())
-            .is_some_and(|t| self.heavy_ty(t))
+        self.param_ty(key, i).is_some_and(|t| self.heavy_ty(&t))
     }
 
     /// An argument given to an `owned` parameter of `shown` must be the
@@ -1911,7 +2033,7 @@ impl Own<'_> {
         if key.starts_with("_cg") || key.contains("._cg") {
             return;
         }
-        let Some(modes) = self.modes.get(key) else {
+        let Some(modes) = self.modes_of(key) else {
             return;
         };
         let Some(i) = modes.iter().position(|m| *m == Mode::Owned) else {
@@ -2018,7 +2140,7 @@ impl Own<'_> {
                 self.expr(callee, moved);
                 self.called -= usize::from(by_name);
                 let modes = match &callee.kind {
-                    ExprKind::Ident(f) => self.modes.get(f).cloned(),
+                    ExprKind::Ident(f) => self.modes_of(f),
                     _ => None,
                 };
                 let f = match &callee.kind {
@@ -2057,7 +2179,7 @@ impl Own<'_> {
                     ExprKind::Ident(l) => format!("{l}.{name}"),
                     _ => String::new(),
                 };
-                let modes = self.modes.get(&key).cloned();
+                let modes = self.modes_of(&key);
                 for (i, a) in args.iter().enumerate() {
                     if self.medium {
                         let owned = modes.as_ref().and_then(|m| m.get(i)) == Some(&Mode::Owned);
@@ -2112,12 +2234,13 @@ impl Own<'_> {
                 let caps = self.captures(params, body);
                 let mut inner = moved.clone();
                 self.lambdas += 1;
-                match body {
-                    LambdaBody::Expr(x) => self.expr(x, &mut inner),
+                let own: Vec<String> = params.iter().cloned().collect();
+                self.with_names(&own, |o| match body {
+                    LambdaBody::Expr(x) => o.expr(x, &mut inner),
                     LambdaBody::Block(b) => {
-                        self.stmts(&b.stmts, &mut inner);
+                        o.stmts(&b.stmts, &mut inner);
                     }
-                }
+                });
                 self.lambdas -= 1;
                 // A function that gives a name away owns it.
                 let mut given: Vec<(&String, &Gone)> = inner

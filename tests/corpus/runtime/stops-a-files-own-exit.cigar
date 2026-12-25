@@ -1,0 +1,9 @@
+strength medium
+# A function the file calls `exit` comes back like any other: the body goes on past it and falls off its end.
+pull exit(n: Int) { exhale "not really" }
+pull g(n: Int) {
+  if n > 0 { snuff 1 }
+  exit(0)
+}
+stick k: Int = g(0)
+exhale "still here", k

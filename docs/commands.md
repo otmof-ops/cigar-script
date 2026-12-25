@@ -388,7 +388,7 @@ step reads them the same way.
 | `E1102` | check | a feature at or below the file's strength that is not built yet in this version |
 | `E1103` | check | a `strength` declaration that is not the first statement, or names no strength |
 | `E1104` | check, or internal | a name that starts `_cg_` or `__cg_`; or, as kind `internal`, a file that lowers to CigScript cig refuses (a bug in `cigar`) |
-| `E1105` | check | a reserved word where a name goes in a file whose strength reserves it; the message offers `r#word` |
+| `E1105` | check | a reserved word where a name goes in a file whose strength reserves it; the message offers `r#word`. At medium and full also `type_of` declared at a file's top level |
 | `W1234` | warning | a name that shadows a keyword a higher strength reserves |
 | `W1230` | warning, error at full | a parameter with no type that the body does not settle; an error at full and under `--deny any` |
 | `W1231` | warning | code after a `snuff`, `cough`, `break`, `continue`, or a `match` or `if` whose every branch ends |

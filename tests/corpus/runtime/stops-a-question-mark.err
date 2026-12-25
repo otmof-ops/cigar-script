@@ -1,2 +1,2 @@
 E1210
-k should be Int and is Text "text"
+r returns should be Result<Int, Text> and is Result.Ok: value.value is Text "text", not Int

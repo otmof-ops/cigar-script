@@ -1,0 +1,8 @@
+strength medium
+# A method picked by the value: a map with a record's tag is not the record.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+interface Twice { pull twice(self) -> Int }
+impl Twice for P { pull twice(self) -> Int { snuff self.a * 2 } }
+stick s = loose({__record: "P", a: "t"})
+exhale type_of(s.twice())

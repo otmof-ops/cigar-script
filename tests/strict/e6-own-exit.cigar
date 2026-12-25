@@ -1,0 +1,8 @@
+strength medium
+# The file's own `exit` comes back, so the body can fall off its end.
+pull exit(n: Int) { exhale "not really" }
+pull g(n: Int) -> Int {
+  if n > 0 { snuff 1 }
+  exit(0)
+}
+exhale g(0)

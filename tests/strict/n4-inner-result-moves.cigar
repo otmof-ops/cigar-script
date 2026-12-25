@@ -1,0 +1,11 @@
+strength full
+# The `make` called here is the one inside, which gives a record; a function of that name further down gives a number.
+record Bag { items: List<Int> }
+pull outer() -> Int {
+  pull make() -> Bag { snuff Bag { items: [1] } }
+  stick a = make()
+  stick b = a
+  snuff a.items.len() + b.items.len()
+}
+pull make() -> Int { snuff 1 }
+exhale outer()

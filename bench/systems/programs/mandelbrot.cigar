@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cigar-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# mandelbrot N: the set on an N by N grid over [-1.5, 0.5] x [-1, 1], 50 turns a point, packed 8 points a byte
+# as a portable bitmap's rows are. Prints N, the points inside, and a checksum of the bytes in order.
+strength full
+
+stick n: Int = int(args.get(0, "200"))
+stick size: Float = float(n)
+roll inside: Int = 0
+roll sum: Int = 0
+for y in 0..n {
+  stick ci: Float = 2.0 * float(y) / size - 1.0
+  roll byte: Int = 0
+  roll bits: Int = 0
+  for x in 0..n {
+    stick cr: Float = 2.0 * float(x) / size - 1.5
+    roll zr: Float = 0.0
+    roll zi: Float = 0.0
+    roll bit: Int = 1
+    for i in 0..50 {
+      stick tr: Float = zr * zr - zi * zi + cr
+      zi = 2.0 * zr * zi + ci
+      zr = tr
+      if zr * zr + zi * zi > 4.0 {
+        bit = 0
+        break
+      }
+    }
+    byte = byte * 2 + bit
+    inside += bit
+    bits += 1
+    if bits == 8 {
+      sum = (sum * 31 + byte) % 1000000007
+      byte = 0
+      bits = 0
+    }
+  }
+  if bits > 0 {
+    while bits < 8 {
+      byte *= 2
+      bits += 1
+    }
+    sum = (sum * 31 + byte) % 1000000007
+  }
+}
+exhale n
+exhale inside
+exhale sum

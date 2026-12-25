@@ -1,0 +1,11 @@
+strength medium
+# A snuff in a try and one in its ashtray.
+pull risky(v: Text) {
+  try {
+    snuff int(v)
+  } ashtray e {
+    snuff "bad"
+  }
+}
+stick k: Int = risky("x")
+exhale type_of(k)

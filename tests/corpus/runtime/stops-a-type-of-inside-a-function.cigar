@@ -1,0 +1,9 @@
+strength medium
+# Inside a function the name type_of is free: the check there asks a helper that stands outside the function.
+pull loose(v: Any) -> Any { snuff v }
+pull inside(v: Any) -> Int {
+  stick type_of = pack(x: Any) => "int"
+  stick n: Int = v
+  snuff n
+}
+exhale inside(loose("text"))

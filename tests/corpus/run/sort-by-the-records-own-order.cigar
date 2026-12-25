@@ -1,0 +1,27 @@
+strength medium
+
+record Entry { key: Text, count: Int }
+
+# More first: the order `<` goes by.
+impl Ord for Entry {
+  pull cmp(self, other: Entry) -> Int { snuff other.count - self.count }
+}
+# The same key is the same entry.
+impl Eq for Entry {
+  pull eq(self, other: Entry) -> Bool { snuff self.key == other.key }
+}
+
+record Row { entry: Entry, at: Int }
+
+roll xs = [Entry { key: "a", count: 2 }, Entry { key: "b", count: 5 }, Entry { key: "a", count: 9 }]
+exhale xs[1] < xs[0]
+exhale xs.sort()
+exhale xs.min(), xs.max()
+exhale xs.unique()
+stick rows = [Row { entry: xs[0], at: 0 }, Row { entry: xs[1], at: 1 }, Row { entry: xs[2], at: 2 }]
+exhale rows.sort_by(pack(r) => r.entry).map(pack(r) => r.at)
+stick none: List<Entry> = []
+exhale none.sort(), none.min(), none.unique()
+
+# A list of what has no order of its own is sorted as cig sorts it.
+exhale [3, 1, 2].sort(), ["b", "a"].max(), [1, 1, 2].unique()

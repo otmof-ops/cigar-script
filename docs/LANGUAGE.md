@@ -174,7 +174,7 @@ page; until then the message carries the whole explanation.
 | `E1102` | check | a feature the file's strength allows, which this version has not built yet: names the issue it waits on. Today: `foreign`, `unchecked`, a `within` context other than `retry`, `parallel` and `timeout`, an operator on a record inside `${...}`, and `m[k] += x` on a map with keys that are not text |
 | `E1103` | check | a strength declaration that is not the first statement, or names no strength |
 | `E1104` | check | a name that starts `_cg_` or `__cg_`. As kind `internal`: the file lowered to CigScript cig refuses, which is a bug in `cigar` |
-| `E1105` | check | a reserved word where a name goes (`stick match = 1`), in a file whose strength reserves it; or `r#word` and `r_word` both written. The message names the word and offers `r#word` |
+| `E1105` | check | a reserved word where a name goes (`stick match = 1`), in a file whose strength reserves it; or `r#word` and `r_word` both written. The message names the word and offers `r#word`. Also, at medium and full, `type_of` declared at a file's top level (`pull type_of(v)`, `stick type_of = ...`, a `use` that brings one in): every check of a declared type asks cig's `type_of`. Inside a function the name is free |
 | `W1234` | warning | a name that shadows a keyword the file's strength does not reserve yet: "`match` will be a keyword if this file goes to medium" |
 | `W1230` | warning, error at full | an `Any` nobody wrote: a parameter of a top-level `pull` with no type that the body does not settle ("`x` is `Any`: write its type"), or a `roll` with no written type that a later assignment makes `Any`. An error at full and under `--deny any` |
 | `W1231` | warning | code after a `snuff`, `cough`, `break`, `continue`, or a `match` or `if` whose every branch ends: "this code can never run" |
@@ -357,6 +357,12 @@ enum, every variant, or `_` or a name; over `Bool`, `true` and `false`; over
 `T?`, `null` and a name; otherwise `_` or a name. An arm with a guard does
 not count as covering its pattern.
 
+The name a pattern gives a part of the value has the part's declared type,
+with the arguments of the value's own type put in: over a `Maybe<Int>` the
+`v` of `Some(v)` is an `Int`, over a `Result<Int, Text>` the `v` of `Ok(v)`
+is an `Int` and the `e` of `Err(e)` a `Text`. Over a value nobody typed it
+is an `Any`, checked where it meets a type.
+
 ### Interfaces and implementations (medium; #10)
 
 ```ebnf
@@ -442,6 +448,13 @@ name itself, so a file that names none lowers as it always did.
 | `Neg` | `neg(self) -> Self` | `-x` | `Int`, `Float` |
 | `Index` | `index(self, key: Any) -> Any` | `x[k]` | `List<T>`, `Map<V>` |
 | `Json` | `to_json(self) -> Text` | `x.to_json()`, and `T.from_json(text)` | only by `derive(Json)` |
+
+A list's own methods go by these too: `xs.sort()`, `xs.min()`, `xs.max()`
+and `xs.sort_by(key)` with a record or an enum as its key order by the
+type's `impl Ord` where it has one, and `xs.unique()` tells two apart by
+its `impl Eq`, as `<` and `==` do. The sort gives a new list and keeps the
+order of items that compare equal; `min` and `max` give the first of the
+least and of the most. A list of anything else is cig's to sort.
 
 `Path` is text, and has the `Text` impls. The arithmetic interfaces take and
 give `Self`, and `Index` gives `Any`, until interfaces have associated types.
@@ -863,6 +876,30 @@ type system are written; each rule has programs in `tests/corpus` and
     default, fields in another order, a record with type parameters and a
     record made from data nobody checked go through the constructor. What
     prints, compares, derives and errors is the same.
+  - **A function that writes no result** is not checked where what it gives
+    meets a type, when every way out of it gives the same thing:
+    `pull build(depth) { ... snuff Node { ... } }` with a `Node` at each
+    `snuff` (or a call of itself, or of another such function) gives a
+    `Node`, and `Node { left: build(d), right: build(d) }` checks neither
+    field. A body that can fall off its end gives that or `null`. The call's
+    type is still `Any`: the checker refuses nothing more for it, and writing
+    the result (`-> Node`) is what makes a wrong use an error before the
+    program runs.
+  - **A check that stays looks at the whole value.** What passes a check
+    is believed from there on, so the check of a record tests more than its
+    name: every field the record declares is there, each of its type, and
+    nothing else is. An enum's value names a variant the enum has and
+    carries what that variant carries, and a `Box<Int>` holds an `Int`.
+    Lists, maps and records inside are looked into the same way, and the
+    error names the path to the part that does not fit: `E1210 p should be
+    P and is P: p.xs[2].a is Text "t", not Int`. What a `match` takes out of
+    a value nobody typed is believed only once it meets a type. A value
+    nested deeper than cig calls go (4,000) stops with cig's `E506`. The
+    walk is paid where a value comes out of an `Any` into a type, once, and
+    grows with the value. A variant made of proven parts is the map its
+    constructor makes, written out, as a record is. A program that keeps
+    every check tests a record by its name, as before: there each use is
+    checked again.
   - **The door.** A function is also reached by code that is not checked
     against its signature: as a value (`stick f: Any = inc`, `xs.map(inc)`,
     `[inc]`), or with type parameters. Such a use names the function's door,
@@ -905,6 +942,11 @@ type system are written; each rule has programs in `tests/corpus` and
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on
   the branch that lacks one, and so is a `snuff` with nothing after it.
+  An arm of a `match` gives a result when its body does on every path: an
+  arm whose body ends in an `if` with no `else` does not, and an arm with a
+  guard counts only together with the arm after it that takes the value
+  where the guard does not hold. A call of `exit` ends a path where `exit`
+  is cig's; a function the file itself calls `exit` comes back.
 - **Errors are `cough`, or values.** A function says what it may cough in
   its signature (`coughs ParseError`, E1218), and a function can instead
   return a **`Result<T, E>`**, which holds either `Ok(value)` or

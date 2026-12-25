@@ -82,7 +82,7 @@ impl Ck<'_> {
 
     /// The text between two operands in the file as written, with the
     /// operator turned into `,` and its line breaks kept.
-    fn gap(&self, from: usize, to: usize) -> String {
+    pub(super) fn gap(&self, from: usize, to: usize) -> String {
         let (a, b) = ((self.original)(from), (self.original)(to));
         let lines = self
             .source

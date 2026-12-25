@@ -40,10 +40,46 @@ pub struct Effects {
     pub outer: HashSet<String>,
 }
 
-/// Every function of a file by name: each `pull` at any depth, each
+/// Every function of a file: each `pull` at any depth, each
 /// `stick f = pack(...)`, and each method of an `impl` under the name the
 /// lowering gives it.
-pub type Table = HashMap<String, Effects>;
+///
+/// Two functions can have one name (one inside another, or two inside two
+/// others), and a variable can have a function's. So each `pull` is kept by
+/// where it starts, for whoever knows which function a name means where it
+/// stands. By the name alone the answer is everything any function of that
+/// name does: what is right for a name that can mean more than one of them.
+#[derive(Default)]
+pub struct Table {
+    names: HashMap<String, Effects>,
+    pulls: HashMap<usize, Effects>,
+    packs: HashMap<String, Effects>,
+}
+
+impl Table {
+    /// What every function called `name` does, taken together.
+    pub fn get(&self, name: &str) -> Option<&Effects> {
+        self.names.get(name)
+    }
+
+    /// What the `pull` that starts at `start` does.
+    pub fn pull(&self, start: usize) -> Option<&Effects> {
+        self.pulls.get(&start)
+    }
+
+    /// What the function values bound to `name` (`stick name = pack(...)`)
+    /// do, taken together. A parameter that holds a function has none.
+    pub fn pack(&self, name: &str) -> Option<&Effects> {
+        self.packs.get(name)
+    }
+}
+
+/// Where a function is written.
+#[derive(Clone, Copy)]
+enum Place {
+    Pull(usize),
+    Pack,
+}
 
 /// What a write through an expression reaches.
 #[derive(Clone, Debug, PartialEq)]
@@ -451,12 +487,16 @@ fn read(params: &[String], body: Body) -> Read {
 }
 
 /// Every function under `ss`, at any depth.
-fn functions(ss: &[Stmt], out: &mut Vec<(String, Read)>) {
+fn functions(ss: &[Stmt], out: &mut Vec<(String, Place, Read)>) {
     for s in ss {
         match s {
             Stmt::Pull(f) => {
                 let params: Vec<String> = f.params.iter().cloned().collect();
-                out.push((f.name.clone(), read(&params, Body::Stmts(&f.body.stmts))));
+                out.push((
+                    f.name.clone(),
+                    Place::Pull(f.span.start),
+                    read(&params, Body::Stmts(&f.body.stmts)),
+                ));
                 functions(&f.body.stmts, out);
             }
             Stmt::Declare { name, value, .. } => {
@@ -466,7 +506,7 @@ fn functions(ss: &[Stmt], out: &mut Vec<(String, Read)>) {
                         LambdaBody::Expr(x) => Body::Expr(x),
                         LambdaBody::Block(b) => Body::Stmts(&b.stmts),
                     };
-                    out.push((name.clone(), read(&params, body)));
+                    out.push((name.clone(), Place::Pack, read(&params, body)));
                 }
             }
             Stmt::If {
@@ -512,6 +552,7 @@ pub fn targets<'t>(table: &'t Table, callee: &str, method: bool) -> Vec<&'t Effe
     }
     let tail = format!("_{callee}");
     table
+        .names
         .iter()
         .filter(|(k, _)| k.starts_with("_cg_impl_") && k.ends_with(&tail))
         .map(|(_, v)| v)
@@ -523,24 +564,18 @@ pub fn targets<'t>(table: &'t Table, callee: &str, method: bool) -> Vec<&'t Effe
 pub fn summarize(ast: &Program) -> Table {
     let mut fns = Vec::new();
     functions(&ast.body, &mut fns);
-    let mut table: Table = HashMap::new();
-    for (name, r) in &fns {
-        let e = table.entry(name.clone()).or_default();
-        if e.params.len() < r.fx.params.len() {
-            e.params.resize(r.fx.params.len(), false);
-            e.returns.resize(r.fx.returns.len(), false);
-        }
-        for (i, w) in r.fx.params.iter().enumerate() {
-            e.params[i] |= *w;
-            e.returns[i] |= r.fx.returns[i];
-        }
-        e.outer.extend(r.fx.outer.iter().cloned());
+    let mut table = Table::default();
+    // Each function's own, and under its name everything any function of
+    // that name does.
+    let mut own: Vec<Effects> = fns.iter().map(|(_, _, r)| r.fx.clone()).collect();
+    for (name, _, r) in &fns {
+        join(table.names.entry(name.clone()).or_default(), &r.fx);
     }
     // A function writes what the functions it calls write: until nothing
     // more is found.
     loop {
         let mut changed = false;
-        for (name, r) in &fns {
+        for (at, (name, _, r)) in fns.iter().enumerate() {
             let mut add = Effects::default();
             add.params.resize(r.params.len(), false);
             let wrote = |root: &Option<Root>, add: &mut Effects| match root {
@@ -574,7 +609,7 @@ pub fn summarize(ast: &Program) -> Table {
                     }
                 }
             }
-            let e = table.get_mut(name).expect("every function has an entry");
+            let e = &mut own[at];
             for (i, w) in add.params.iter().enumerate() {
                 if *w && !e.params[i] {
                     e.params[i] = true;
@@ -584,9 +619,36 @@ pub fn summarize(ast: &Program) -> Table {
             for n in add.outer {
                 changed |= e.outer.insert(n);
             }
+            let all = table
+                .names
+                .get_mut(name)
+                .expect("every function has an entry");
+            join(all, &own[at]);
         }
         if !changed {
-            return table;
+            break;
         }
     }
+    for ((name, place, _), fx) in fns.iter().zip(own) {
+        match place {
+            Place::Pull(start) => {
+                table.pulls.insert(*start, fx);
+            }
+            Place::Pack => join(table.packs.entry(name.clone()).or_default(), &fx),
+        }
+    }
+    table
+}
+
+/// `all` does what it did and what `one` does.
+fn join(all: &mut Effects, one: &Effects) {
+    if all.params.len() < one.params.len() {
+        all.params.resize(one.params.len(), false);
+        all.returns.resize(one.returns.len(), false);
+    }
+    for (i, w) in one.params.iter().enumerate() {
+        all.params[i] |= *w;
+        all.returns[i] |= one.returns.get(i) == Some(&true);
+    }
+    all.outer.extend(one.outer.iter().cloned());
 }

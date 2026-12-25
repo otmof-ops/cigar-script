@@ -1,0 +1,5 @@
+strength medium
+# An Ok of a text, where a Result<Int, Text> is declared.
+pull loose(v: Any) -> Any { snuff v }
+stick r: Result<Int, Text> = loose(Ok("t"))
+exhale r

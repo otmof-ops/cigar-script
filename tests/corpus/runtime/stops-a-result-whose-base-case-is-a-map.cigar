@@ -1,0 +1,10 @@
+strength medium
+# One way out is a map made by hand that says it is the record: it is a map, so the ways out differ.
+record P { a: Int }
+pull make(n: Int) {
+  if n == 0 { snuff {__record: "P", a: "t"} }
+  snuff P { a: n }
+}
+stick p: P = make(0)
+stick k: Int = p.a
+exhale type_of(k)

@@ -8,6 +8,134 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The systems set (#49, R0).** `bench/systems/` holds the same sixteen programs
+  in CigarScript (at `strength full`, every type written), Rust, C, C++ and Zig,
+  one algorithm each, and a kit that builds every side, checks every output
+  against what the C and the Rust program agree on, and measures run time,
+  instructions, peak memory, start-up, size, build time, whether two builds are
+  the same bytes, SIMD and the tail (`run.py`, by named parts; `SPEC.md` says what
+  is compared and how each number is made). `report.py` renders the paper from the
+  rows and `check.py` computes all of it again. Nothing in `cigar` changes.
+
+- **A body that can fall off its end is found where it was missed (#22).**
+  Two ways a null got past a declared type, each closed:
+  - an arm of a `match` whose body ends in an `if` with no `else`
+    (`B(n) => { if n > 1 { snuff n } }`) passed for an arm that always
+    gives a result, because an arm with a guard lowers to the same shape. A
+    function declared `-> Int` with such an arm was accepted and gave null;
+    it is `E1217` now. An arm with a guard is still covered by the arm
+    after it;
+  - a call of `exit` ended a body whatever `exit` was. A file's own
+    `pull exit(n: Int)` comes back: a body that ends in it is `E1217`, and a
+    value tested for null in front of it is not taken to be there after.
+  Also: `m[f(v)] = x` on a `Map<K, V>`, where a part of the statement is
+  checked where it is given, was refused with `E200` (the check was written
+  inside the call the assignment becomes). Tests:
+  `a_body_ends_only_where_every_path_does` (`tests/strict/e6-*`,
+  `ok-e6-*`), `tests/corpus/runtime/stops-a-result-handed-on-*`,
+  `stops-an-arm-that-ends-in-an-if`, `stops-a-files-own-exit`,
+  `tests/corpus/run/result-handed-on-that-may-be-nothing.cigar`,
+  `tests/corpus/run/keyed-assignment-with-a-checked-part.cigar`.
+
+- **A list's `sort`, `min`, `max`, `sort_by` and `unique` go by a record's
+  own `impl Ord` and `impl Eq` (#59).** `xs[1] < xs[0]` went by `cmp` and
+  `xs.sort()` sorted the records as the maps they are, so the two could
+  disagree. Where the items (or the key `sort_by` is given) are a record or
+  an enum with an `impl Ord`, the list is ordered by it, and `unique` tells
+  two apart by `impl Eq`. Test:
+  `tests/corpus/run/sort-by-the-records-own-order.cigar`.
+- **A typed declaration whose value goes on after an operator at a line's
+  end parses (#59).** `stick a: Text = "x" +` with `"y"` on the next line was
+  `E201 expected an expression`: the check the lowering writes after the
+  declaration went in at the end of the first line. Test:
+  `tests/corpus/run/typed-value-after-an-operator-at-a-lines-end.cigar`.
+
+- **A function is the one where its name stands, for ownership and for
+  what a function writes too (#22).** The ownership check and the table of
+  what each function writes knew a function by its name for the whole file.
+  With two functions of one name (one inside another), or a variable named
+  as a function, they asked the wrong one. Accepted before and refused now,
+  at full: `eat(bag)` then `bag` used, where the `eat` called is one inside
+  with an `owned` parameter and a borrowing one of that name is further
+  down (`E1501`); the same for a result that moves, for the inner one named
+  as a value (`E1502`) and in a loop; and a function written inside another
+  that reads a local which is then given away and is called after it
+  (`E1503`, as a function value bound to a name already was). Refused
+  before and accepted now: the mirror cases, a parameter or a loop variable
+  that holds a function and has an `owned` or a writing function's name,
+  and an inner function that only reads where one of its name writes
+  (`E1215`). Also from names: a built-in called where a function of its
+  name is written inside another function was typed as that function, so
+  `stick n: Text = int("5")` passed with an `Int` in it (`E1201` now, and
+  `stick t: Bool = bool(1)` is no longer refused); a function with a
+  parameter of its own name failed when reached as a value ("cannot call
+  int"); a function inside another with the name of a built-in the
+  lowering's helpers call (`repr`, `len`) made the file fail with `E1104`;
+  and a file's own `str` (a function inside another, a variable that holds
+  one) was replaced by the lowering's `_cg_show` wherever the file shows a
+  record. Tests: `a_function_is_the_one_where_its_name_stands`
+  (`tests/strict/n4-*`, `ok-n4-*`),
+  `tests/corpus/run/names-of-built-ins-inside-functions.cigar`.
+
+- **A function that writes no result has a proven one where every way out
+  gives the same thing.** A record made from what an untyped function gives is
+  checked where it is made, and that check looks at the whole value now: a
+  tree built by `pull build(depth)` would be walked at every node. The checker
+  now finds what such a function gives: a `T` where every `snuff` of its own
+  body is a proven `T` or a call of a function that gives one (itself
+  included), `T?` where one of them can fall off its end. The program takes
+  2.25 G instructions where it took 10.3 G, as many as its typed
+  twin does. What is found only leaves checks out: the call's type stays
+  `Any`, nothing is refused that was accepted, and a program that keeps
+  every check keeps these. Tests:
+  `a_function_that_writes_no_result_has_a_proven_one`,
+  `tests/corpus/run/result-of-a-function-that-writes-none.cigar`, eleven
+  programs `tests/corpus/runtime/stops-a-result-*` and
+  `stops-two-functions-that-give-different-things`.
+
+- **A `match` on a generic enum types its arms' names.** `stick m:
+  Maybe<Int> = Maybe.Some(1)` / `match m { Some(v) => { stick k: Int = v }
+  ... }` was refused ("expected `Int`, found `T`"), and so were `Ok(v)` of a
+  `Result<Int, Text>` and of `attempt(f(1))`: the name had the field's type
+  as declared, parameter and all. It now has it with the arguments of the
+  matched value's type put in; over a value nobody typed it is an `Any`.
+  Tests: `tests/corpus/run/match-generic-enum.cigar`,
+  `tests/corpus/runtime/stops-a-generic-enum-*.cigar`.
+
+- **A file's own `type_of` at its top level is refused at medium and full
+  (`E1105`, #22).** Every check of a declared type asks cig's `type_of`
+  from helpers that stand outside every function, so with `pull type_of(v)
+  { snuff "int" }` at the top level a text passed for an `Int`. Inside a
+  function the name stays free, and the checks there ask the helpers. A mild
+  file keeps the name. Tests:
+  `a_file_that_names_something_type_of_keeps_the_call`,
+  `tests/corpus/check/e1105-own-type-of*.cigar`.
+
+- **A check that stays looks at the whole value (#22).** A record and an
+  enum were tested by their tag alone, so a map with the tag passed for
+  one: `stick p: P = json.parse("{\"__record\": \"P\", \"a\": \"t\"}")`
+  ran on, and `p.a`, declared `Int`, was a text. Where a program leaves its
+  proven checks out, the check of a record now tests every declared field
+  against its type and refuses a missing or an extra one, the check of an
+  enum tests its variant and what it carries, and a `Box<Int>` has to hold
+  an `Int`; the error names the path (`E1210 p should be P and is P: p.a is
+  Text "t", not Int`). Also closed: a map that holds a function called
+  `has` answered the helpers' `v.has(...)` itself; what a `match` took out
+  of a value nobody typed was believed (`match v { P { a } => ... }` with
+  `v` an `Any`); a `Box<Any>` passed for a `Box<Int>` and an `Ok` of an
+  `Any` for a `Result<Int, Text>`. A record whose fields are called `has`
+  or `set` and hold functions is made like any other: its constructor
+  asked the map of the fields with those methods. A variant made with proven parts
+  is the whole enum, so a function that gives one back has no check of it,
+  and it is written out as the map its constructor makes
+  (`{__enum: "Json", __variant: "Number", _0: n}`).
+  An error for a generic type says its arguments (`should be Box<Int>`).
+  A program that keeps every check tests a record by its name, as before.
+  The cost, measured: decision record 0003. Tests:
+  `a_check_that_stays_looks_inside_a_record`, `a_variant_made_is_the_enum`,
+  15 new programs `tests/corpus/runtime/stops-*`, and four there that now
+  stop where the value meets its type.
+
 - **A name means what it means where it stands (#22).** The checker looked
   functions and built-ins up by name for the whole file, so a declared type
   could be believed that did not hold. All of these ran to their end with a

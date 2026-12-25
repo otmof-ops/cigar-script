@@ -1,0 +1,6 @@
+strength medium
+# At a function's parameter.
+pull loose(v: Any) -> Any { snuff v }
+record P { a: Int }
+pull twice(p: P) -> Int { snuff p.a * 2 }
+exhale twice(loose({__record: "P", a: "t"}))

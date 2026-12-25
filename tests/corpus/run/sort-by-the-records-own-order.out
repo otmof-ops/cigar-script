@@ -1,0 +1,7 @@
+true
+[Entry { key: "a", count: 9 }, Entry { key: "b", count: 5 }, Entry { key: "a", count: 2 }]
+Entry { key: "a", count: 9 } Entry { key: "a", count: 2 }
+[Entry { key: "a", count: 2 }, Entry { key: "b", count: 5 }]
+[2, 1, 0]
+[] null []
+[1, 2, 3] b [1, 2]

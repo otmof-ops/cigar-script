@@ -1,0 +1,39 @@
+strength medium
+
+record Node { left: Node?, right: Node? }
+
+# No result is written, and every way out is a Node: what `build` gives needs no check where a Node is wanted.
+pull build(depth: Int) {
+  if depth == 0 { snuff Node { left: null, right: null } }
+  snuff Node { left: build(depth - 1), right: build(depth - 1) }
+}
+
+# Two functions that call each other and end in the same thing.
+pull even(n: Int) {
+  if n == 0 { snuff true }
+  snuff odd(n - 1)
+}
+pull odd(n: Int) {
+  if n == 0 { snuff false }
+  snuff even(n - 1)
+}
+
+# A body that can fall off its end gives an Int or null.
+pull first(xs: List<Int>) {
+  for x in xs { snuff x }
+}
+
+# The function inside has its own ways out.
+pull outer() {
+  pull inner() { snuff "text" }
+  stick x: Text = inner()
+  snuff x.len()
+}
+
+stick t: Node = build(3)
+stick held = build(1)
+stick again: Node = held
+stick e: Bool = even(4)
+stick f: Int? = first([7])
+stick n: Int = outer()
+exhale t.left != null, again.left != null, e, f, first([]), n

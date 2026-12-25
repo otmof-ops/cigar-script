@@ -191,15 +191,22 @@ pub fn check_all_strength(
     // before, so the wider type has to hold from the declaration: when a pass
     // widens a name, the file is checked again with what was found. The third
     // such pass calls what is still widening `Any`, which nothing widens.
-    let mut seeds: HashMap<usize, Ty> = HashMap::new();
-    // The same for a name given a value the checker cannot prove: it is not
-    // proven from its declaration on.
-    let mut doubted: HashSet<usize> = HashSet::new();
-    let mut pass = 0;
+    // The same for a name given a value the checker cannot prove (`doubted`):
+    // it is not proven from its declaration on. And what the functions that
+    // write no result are proven to give (`results`): a pass reads what the
+    // pass before it found, and each finding rests on the ones before it
+    // alone, so a pass may use them whether or not a later one finds more.
+    let mut before = Before::default();
+    let (mut pass, mut rounds) = (0, 0);
     loop {
-        let (mut out, widened, doubts) =
-            check_pass(ast, &prog, original, source, strength, &seeds, &doubted);
-        let settled = widened.is_empty() && doubts.is_subset(&doubted);
+        let (mut out, widened, doubts, found) =
+            check_pass(ast, &prog, original, source, strength, &before);
+        let settled = widened.is_empty() && doubts.is_subset(&before.doubted);
+        if settled && found != before.results && rounds < 4 {
+            before.results = found;
+            rounds += 1;
+            continue;
+        }
         if settled || pass == 3 {
             // Passes ran out with names still turning up: nothing is proven.
             out.keeps_checks |= !settled;
@@ -207,10 +214,147 @@ pub fn check_all_strength(
             return out;
         }
         for (decl, t) in widened {
-            seeds.insert(decl, if pass == 2 { Ty::Any } else { t });
+            before
+                .seeds
+                .insert(decl, if pass == 2 { Ty::Any } else { t });
         }
-        doubted.extend(doubts);
+        before.doubted.extend(doubts);
         pass += 1;
+    }
+}
+
+/// What the passes so far found, for the next one: by where each is
+/// declared, the type of a `roll` an assignment widened, the names given a
+/// value that is not proven, and the results of the functions that write
+/// none.
+#[derive(Default)]
+struct Before {
+    seeds: HashMap<usize, Ty>,
+    doubted: HashSet<usize>,
+    results: HashMap<usize, Ty>,
+}
+
+/// One way out of a function that writes no result.
+#[derive(Clone, Debug, PartialEq)]
+enum Out {
+    /// A value proven to be of the type.
+    Proven(Ty),
+    /// What a call of the function that starts there gives: another function
+    /// that writes no result, or this one.
+    Calls(usize),
+    /// Anything else.
+    Unproven,
+}
+
+/// What each function that writes no result is proven to give, from its ways
+/// out (and whether its body always ends in one): a `T` where every way out
+/// is a proven `T` or a call of a function that gives a `T`. A function
+/// starts from the ways out that need no such call; one with none has no
+/// result proven, and neither has one whose ways out differ by more than a
+/// null. That is sound because a value that comes back was made by a way out
+/// that needed no call. A body that can fall off its end gives null there,
+/// and a `T` beside a null is a `T?`, for the function and for every one
+/// that hands its result on.
+fn decide(ways: &HashMap<usize, (Vec<Out>, bool)>) -> HashMap<usize, Ty> {
+    // What each gives as far as it is known: nothing seen to come back yet
+    // (`None`), or the one type of everything seen. `failed`: nothing proven.
+    let mut given: HashMap<usize, Option<Ty>> = HashMap::new();
+    let mut failed: HashSet<usize> = HashSet::new();
+    for (f, (outs, ends)) in ways {
+        // A body that can fall off its end gives null there.
+        let mut all = (!ends).then_some(Ty::Null);
+        let mut same = !outs.contains(&Out::Unproven);
+        for o in outs {
+            if let Out::Proven(t) = o {
+                match together(all.as_ref(), t) {
+                    Some(t) => all = Some(t),
+                    None => same = false,
+                }
+            }
+        }
+        if same {
+            given.insert(*f, all);
+        } else {
+            failed.insert(*f);
+        }
+    }
+    // What a function takes over from another is that function's result as
+    // it is told, `T?` where the other can give null: a function that moves
+    // from `T` to `T?` moves the ones that call it. One that has not been
+    // seen to come back adds nothing: a value that comes back was made by a
+    // way out that needed no call.
+    loop {
+        let mut changed = false;
+        for (f, (outs, _)) in ways {
+            if failed.contains(f) {
+                continue;
+            }
+            for o in outs {
+                let Out::Calls(g) = o else { continue };
+                if g == f {
+                    continue;
+                }
+                if failed.contains(g) || !ways.contains_key(g) {
+                    failed.insert(*f);
+                    changed = true;
+                    break;
+                }
+                let Some(theirs) = given.get(g).cloned().flatten() else {
+                    continue;
+                };
+                let mine = given.get(f).cloned().flatten();
+                match together(mine.as_ref(), &theirs) {
+                    Some(t) if Some(&t) != mine.as_ref() => {
+                        given.insert(*f, Some(t));
+                        changed = true;
+                    }
+                    Some(_) => {}
+                    None => {
+                        failed.insert(*f);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A function that gives null and nothing else proves nothing worth a
+    // pass of its own.
+    given
+        .into_iter()
+        .filter(|(f, _)| !failed.contains(f))
+        .filter_map(|(f, t)| t.filter(|t| *t != Ty::Null).map(|t| (f, t)))
+        .collect()
+}
+
+/// The one type two ways out give together: the same type, or `T?` for a `T`
+/// beside a `T?` or a null (`T` is less than `T?`, and `T?` less than
+/// nothing proven). `None`: they differ.
+fn together(a: Option<&Ty>, b: &Ty) -> Option<Ty> {
+    let Some(a) = a else {
+        return Some(b.clone());
+    };
+    if a == b {
+        return Some(a.clone());
+    }
+    match (strip_opt(a), strip_opt(b)) {
+        (Ty::Null, t) | (t, Ty::Null) => Some(opt(t)),
+        (x, y) if x == y => Some(opt(x)),
+        _ => None,
+    }
+}
+
+/// Is `t` a type a result can be proven to be: nothing in it that no test
+/// tells (an `Any`, a type parameter, a function's signature)?
+fn told(t: &Ty) -> bool {
+    match t {
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Path | Ty::Null | Ty::Sized(_) => true,
+        Ty::List(a) | Ty::ListView(a) | Ty::Map(a) | Ty::Opt(a) => told(a),
+        Ty::Record(_, a) | Ty::Enum(_, a) => a.iter().all(told),
+        _ => false,
     }
 }
 
@@ -221,14 +365,37 @@ fn check_pass(
     original: &dyn Fn(usize) -> usize,
     source: &str,
     strength: Option<Strength>,
-    seeds: &HashMap<usize, Ty>,
-    doubted: &HashSet<usize>,
-) -> (Output, HashMap<usize, Ty>, HashSet<usize>) {
+    before: &Before,
+) -> (
+    Output,
+    HashMap<usize, Ty>,
+    HashSet<usize>,
+    HashMap<usize, Ty>,
+) {
     let mut ck = Ck::new(prog, original);
     ck.source = source;
     ck.strength = strength;
-    ck.seeds = seeds.clone();
-    ck.doubted = doubted.clone();
+    ck.seeds = before.seeds.clone();
+    ck.doubted = before.doubted.clone();
+    ck.results = before.results.clone();
+    // The functions whose result can be found: a `pull` of the file's own
+    // that writes none, takes no type parameter, and has a name nothing
+    // assigns to.
+    let assigned_names = assigned_deep(&ast.body);
+    lint::walk_stmts(
+        &ast.body,
+        &mut |s| {
+            let Stmt::Pull(f) = s else { return };
+            let open = prog
+                .fns
+                .get(&f.span.start)
+                .is_some_and(|sig| sig.ret.is_none() && sig.generics.is_empty());
+            if open && !f.name.starts_with("_cg_") && !assigned_names.contains(&f.name) {
+                ck.deciding.insert(f.span.start);
+            }
+        },
+        &mut |_| {},
+    );
     ck.quick = type_of_is_cigs(ast);
     ck.effects = crate::effects::summarize(ast);
     ck.validate_decls();
@@ -298,6 +465,7 @@ fn check_pass(
         },
         ck.widened,
         ck.doubts,
+        decide(&ck.ways),
     )
 }
 
@@ -560,6 +728,9 @@ struct OpenFn {
     /// What each of those guards tests: the parameter and the type.
     wants: Vec<(String, Ty)>,
     params: Vec<String>,
+    /// Written outside every function and block: a name in one of the
+    /// lowering's helpers can mean this one.
+    top: bool,
     /// A module hands it to whoever uses the module.
     public: bool,
 }
@@ -651,9 +822,17 @@ fn proves(found: &Ty, want: &Ty) -> bool {
         (Text | Path, Text | Path) => true,
         (List(a), List(b)) | (Map(a), Map(b)) => proves(a, b),
         (List(a) | ListView(a), ListView(b)) => proves(a, b),
-        // The run-time test of these is of the kind and the name alone.
+        // The run-time test of a function is of the kind alone.
         (Fn(..), Fn(..)) => true,
-        (Record(a, _), Record(b, _)) | (Enum(a, _), Enum(b, _)) => a == b,
+        // A `Box<Any>` is not known to be a `Box<Int>`: the test of a record
+        // or an enum looks at the parts its arguments are the types of.
+        (Record(a, xs), Record(b, ys)) | (Enum(a, xs), Enum(b, ys)) => {
+            a == b
+                && ys
+                    .iter()
+                    .enumerate()
+                    .all(|(i, y)| proves(xs.get(i).unwrap_or(&Any), y))
+        }
         _ => !crate::lower::ty::checks(want),
     }
 }
@@ -854,6 +1033,15 @@ fn lit_str(e: &Expr) -> Option<String> {
     }
 }
 
+/// The arguments `args` of a type, by the names of its parameters; a
+/// parameter with no argument written is `Any`.
+fn given(gens: &[String], args: &[Ty]) -> HashMap<String, Ty> {
+    gens.iter()
+        .enumerate()
+        .map(|(i, g)| (g.clone(), args.get(i).cloned().unwrap_or(Ty::Any)))
+        .collect()
+}
+
 /// Read a runtime descriptor (`{k: "list", of: {k: "int"}}`) back into a type.
 fn decode(e: &Expr) -> Option<Ty> {
     let ExprKind::Map(entries) = &e.kind else {
@@ -867,6 +1055,11 @@ fn decode(e: &Expr) -> Option<Ty> {
     };
     let inner = || get("of").and_then(decode).unwrap_or(Ty::Any);
     let name = || get("name").and_then(lit_str).unwrap_or_default();
+    // What a generic record or enum is of (`Box<Int>`).
+    let args = || match get("args").map(|a| &a.kind) {
+        Some(ExprKind::List(items)) => items.iter().map(|i| decode(i).unwrap_or(Ty::Any)).collect(),
+        _ => Vec::new(),
+    };
     Some(match lit_str(get("k")?)?.as_str() {
         "int" => Ty::Int,
         "float" => Ty::Float,
@@ -879,8 +1072,8 @@ fn decode(e: &Expr) -> Option<Ty> {
             Ty::Any => Ty::Any,
             t => Ty::Opt(Box::new(t)),
         },
-        "record" => Ty::Record(name(), vec![]),
-        "enum" => Ty::Enum(name(), vec![]),
+        "record" => Ty::Record(name(), args()),
+        "enum" => Ty::Enum(name(), args()),
         "sized" => SizedInt::ALL
             .iter()
             .find(|(n, _)| *n == name())
@@ -924,6 +1117,9 @@ struct Var {
     version: u64,
     /// A `stick` declared `a % d`: the two names, and which value each held.
     rem: Option<(String, u64, String, u64)>,
+    /// What a `stick` typed `Any` is proven to hold all the same: the result
+    /// of a function that writes none.
+    made: Option<Ty>,
 }
 
 /// The names a block's own statements bring.
@@ -942,6 +1138,8 @@ struct FnCtx {
     ret: Option<Ty>,
     coughs: Vec<Ty>,
     try_depth: usize,
+    /// The ways out met so far, in a function whose result is being found.
+    outs: Option<Vec<Out>>,
 }
 
 struct Ck<'a> {
@@ -995,6 +1193,22 @@ struct Ck<'a> {
     /// The method calls whose value is what one `impl`'s function gave back
     /// under a declared result, by where each is written.
     static_ret: HashSet<(usize, usize)>,
+    /// The variants made with every part proven or checked where it is
+    /// given, by where each is written: such a value is the whole enum.
+    whole: HashMap<(usize, usize), Ty>,
+    /// The calls of `exit` that are cig's where they stand: by where each is
+    /// written. A file's own `exit` comes back like any function.
+    exits: HashSet<usize>,
+    /// What the functions that write no result are proven to give, as the
+    /// pass before this one found it; the functions it can be found for;
+    /// and each one's ways out as this pass meets them, with whether its
+    /// body always ends in one.
+    results: HashMap<usize, Ty>,
+    deciding: HashSet<usize>,
+    ways: HashMap<usize, (Vec<Out>, bool)>,
+    /// The records made with a part the checker could not prove and could
+    /// write no check for, by where each is written.
+    loose: HashSet<(usize, usize)>,
     /// The dispatchers declared beside a statement.
     dispatchers: Vec<Dispatcher>,
     ctx: Vec<FnCtx>,
@@ -1117,6 +1331,12 @@ impl<'a> Ck<'a> {
             impl_self,
             impl_open,
             static_ret: HashSet::new(),
+            whole: HashMap::new(),
+            exits: HashSet::new(),
+            results: HashMap::new(),
+            deciding: HashSet::new(),
+            ways: HashMap::new(),
+            loose: HashSet::new(),
             dispatchers: Vec::new(),
             ctx: vec![],
             closure_assigned: HashSet::new(),
@@ -1125,7 +1345,7 @@ impl<'a> Ck<'a> {
             widened: HashMap::new(),
             soft: None,
             pack_params: None,
-            effects: HashMap::new(),
+            effects: crate::effects::Table::default(),
             any_rolls: Vec::new(),
             parts: HashMap::new(),
             last_found: None,
@@ -1271,7 +1491,15 @@ impl<'a> Ck<'a> {
                 ExprKind::Ident(f) if self.find_var(f).is_none() => {
                     if f == "_cg_check" {
                         args.first().is_some_and(|a| self.trusted(a))
-                    } else if f.starts_with("_cg_new_") || f == "_cg_show" {
+                    } else if f.starts_with("_cg_new_") {
+                        !self.loose.contains(&(e.span.start, e.span.end))
+                    } else if f == "_cg_show" {
+                        true
+                    } else if self.whole.contains_key(&(e.span.start, e.span.end))
+                        || self.result_of(e).is_some()
+                    {
+                        // A variant made here, with what it carries; what a
+                        // function with no written result is proven to give.
                         true
                     } else if self.unsure(f) {
                         false
@@ -1512,6 +1740,11 @@ impl<'a> Ck<'a> {
     /// number all the same, which is what a `Float` asks).
     fn proves_value(&self, e: &Expr, found: &Ty, want: &Ty) -> bool {
         proves(found, want)
+            || self
+                .whole
+                .get(&(e.span.start, e.span.end))
+                .is_some_and(|made| proves(made, want))
+            || self.shown(e).is_some_and(|t| proves(t, want))
             || matches!(
                 (strip_opt(want), self.num_kind(e)),
                 (Ty::Float, Some(_)) | (Ty::Int, Some(Num::Whole))
@@ -1543,6 +1776,221 @@ impl<'a> Ck<'a> {
             },
             _ => None,
         }
+    }
+
+    /// The declared type of a part of a value, read from the value's own
+    /// declared type with its arguments put in: `m.value` of a `Maybe<Int>`
+    /// is an `Int`. A field of an enum is told by its name when every
+    /// variant that has one of that name gives it one type.
+    fn part_ty(&self, e: &Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Ident(n) => self.find_var(n).map(|v| strip_opt(&v.declared)),
+            ExprKind::Member { object, name, .. } => match self.part_ty(object)? {
+                Ty::Record(r, args) => {
+                    let rd = self.prog.records.get(&r)?;
+                    let (_, t) = rd.fields.iter().find(|(f, _)| f == name)?;
+                    Some(strip_opt(&subst(
+                        t,
+                        &rd.generics,
+                        &given(&rd.generics, &args),
+                    )))
+                }
+                Ty::Enum(en, args) => {
+                    let ed = self.prog.enums.get(&en)?;
+                    let mut found = ed
+                        .variants
+                        .iter()
+                        .filter_map(|v| v.fields.iter().find(|(f, _)| f == name))
+                        .map(|(_, t)| subst(t, &ed.generics, &given(&ed.generics, &args)));
+                    let first = found.next()?;
+                    found.all(|t| t == first).then(|| strip_opt(&first))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type the lowering wrote for what a pattern takes out of a value
+    /// is the field's as declared, type parameters and all (`T`). Here the
+    /// arguments of the value's own type go in: the `v` of `Some(v)` over a
+    /// `Maybe<Int>` is an `Int`. Over a value whose type is not known the
+    /// parameters stand for anything.
+    fn arm_ty(&self, written: Ty, value: &Expr) -> Ty {
+        let ExprKind::Member { object, .. } = &value.kind else {
+            return written;
+        };
+        if self.pattern_part(value).is_none() {
+            return written;
+        }
+        let of = match self.part_ty(object) {
+            Some(Ty::Record(n, args)) => self
+                .prog
+                .records
+                .get(&n)
+                .map(|rd| (rd.generics.clone(), args)),
+            Some(Ty::Enum(n, args)) => self
+                .prog
+                .enums
+                .get(&n)
+                .map(|ed| (ed.generics.clone(), args)),
+            _ => None,
+        };
+        match of {
+            Some((gens, args)) => subst(&written, &gens, &given(&gens, &args)),
+            None => {
+                // Whatever type declares the field, its parameters are not
+                // those of the function this stands in.
+                let here = |g: &String| self.bounds.iter().any(|m| m.contains_key(g));
+                let gens: Vec<String> = self
+                    .prog
+                    .records
+                    .values()
+                    .flat_map(|r| r.generics.iter())
+                    .chain(self.prog.enums.values().flat_map(|e| e.generics.iter()))
+                    .filter(|g| !here(g))
+                    .cloned()
+                    .collect();
+                subst(&written, &gens, &HashMap::new())
+            }
+        }
+    }
+
+    /// Is `e` a part of the value a `match` holds (`__cg_m1.a`,
+    /// `__cg_m1._0.b`), and is that value proven to be the record or enum
+    /// it was declared as? `None`: not such a part.
+    fn pattern_part(&self, e: &Expr) -> Option<bool> {
+        let mut root = e;
+        while let ExprKind::Member { object, .. } = &root.kind {
+            root = object;
+        }
+        let ExprKind::Ident(n) = &root.kind else {
+            return None;
+        };
+        if std::ptr::eq(root, e) || !n.starts_with("__cg_m") {
+            return None;
+        }
+        Some(self.find_var(n).is_some_and(|v| {
+            let held = v.made.as_ref().unwrap_or(&v.declared);
+            v.proven && matches!(strip_opt(held), Ty::Record(..) | Ty::Enum(..))
+        }))
+    }
+
+    /// Every check of a declared type asks cig's `type_of`, from helpers
+    /// that stand outside every function: a file's own `type_of` at its top
+    /// level is the one they would ask, and a check would say what the file
+    /// makes it say. So the name is not the file's to give there, at the
+    /// strengths that check types (`E1105`). Inside a function it is free.
+    fn own_type_of(&mut self, name: &str, span: Span) {
+        if name != "type_of" || !self.ctx.is_empty() || self.scopes.len() != 1 {
+            return;
+        }
+        if !self.d2_applies() {
+            return;
+        }
+        self.err(
+            "E1105",
+            "`type_of` is the built-in every check of a declared type asks: a file cannot give the name to something of its own at its top level".into(),
+            span,
+            Some("rename it (`kind_of`), or declare it inside the function that uses it".into()),
+        );
+    }
+
+    /// The `pull` a call by name reaches, where the name means a function of
+    /// the file's and can mean nothing else when the line runs.
+    fn called(&self, e: &Expr) -> Option<usize> {
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return None;
+        };
+        let ExprKind::Ident(f) = &callee.kind else {
+            return None;
+        };
+        if self.find_var(f).is_some() || self.unsure(f) {
+            return None;
+        }
+        self.blocks
+            .iter()
+            .rev()
+            .find_map(|b| b.pulls.get(f))
+            .copied()
+    }
+
+    /// What a call of a function that writes no result is proven to give.
+    /// The call's type stays `Any`: this only tells which checks cannot
+    /// fail, and no message says it.
+    fn result_of(&self, e: &Expr) -> Option<&Ty> {
+        self.results.get(&self.called(e)?)
+    }
+
+    /// What a value typed `Any` is proven to be all the same: such a call,
+    /// or a `stick` that holds one.
+    fn shown(&self, e: &Expr) -> Option<&Ty> {
+        match &e.kind {
+            ExprKind::Ident(n) if !self.unsure(n) => self.find_var(n).and_then(|v| v.made.as_ref()),
+            _ => self.result_of(e),
+        }
+    }
+
+    /// The way out a `snuff` of `e`, of static type `found`, is.
+    fn way_out(&self, e: &Expr, found: &Ty) -> Out {
+        if let Some(g) = self.called(e).filter(|g| self.deciding.contains(g)) {
+            return Out::Calls(g);
+        }
+        if !self.trusted(e) {
+            return Out::Unproven;
+        }
+        let t = self.shown(e).unwrap_or(found);
+        if told(t) {
+            Out::Proven(t.clone())
+        } else {
+            Out::Unproven
+        }
+    }
+
+    /// An `Any` meets a declared type: checked where it does. One the
+    /// checker has proven all the same (by its shape, or as the result of a
+    /// function that writes none) keeps that check only in a program that
+    /// keeps every check, and in the audit as one that must not fail.
+    fn check_any(&mut self, e: &Expr, found: &Ty, t: &Ty, what: &str) -> bool {
+        if self.interpolating > 0 || !self.proven_value(e, found, t) {
+            return self.check_at(e, t, what, false);
+        }
+        let Some(end) = self.stmt_end else {
+            return true;
+        };
+        self.locals += 1;
+        let f = format!("__cg_l{}", self.locals);
+        let guard = crate::lower::guard_with("v", t, what, self.quick);
+        let wrap = Resolution::Wrap {
+            start: e.span.start,
+            end: e.span.end,
+            pre: format!("{f}("),
+            post: ")".into(),
+        };
+        let text = format!("; pull {f}(v) {{ {guard}; snuff v }}");
+        self.audit.push(Resolution::Insert {
+            at: end,
+            text: text.replace("_cg_why(", "_cg_left_out("),
+        });
+        self.audit.push(wrap.clone());
+        self.kept.push(Resolution::Insert { at: end, text });
+        self.kept.push(wrap);
+        true
+    }
+
+    /// Is the name at `e` written `word` in the file, whatever the lowering
+    /// made of it?
+    fn written_as(&self, e: &Expr, word: &str) -> bool {
+        let at = (self.original)(e.span.start);
+        // What the lowering wrote in place of the word ends where the word
+        // ends; what it wrote in front of something (`exhale str[k]` shows
+        // `str[k]`) does not.
+        if (self.original)(e.span.end) != at + word.len() {
+            return false;
+        }
+        let rest = self.source.get(at..).unwrap_or("");
+        rest.strip_prefix(word)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
     }
 
     /// The innermost name `n` holds a value the checker cannot prove.
@@ -1667,6 +2115,11 @@ impl<'a> Ck<'a> {
         let Some(sig) = sig else {
             return;
         };
+        if f.params.contains(&f.name) {
+            // A parameter with the function's own name: a door could not
+            // call the function by it.
+            return;
+        }
         let (mut drops, mut audits, mut guards) = (Vec::new(), Vec::new(), Vec::new());
         let mut wants = Vec::new();
         for s in f.body.stmts.iter() {
@@ -1700,6 +2153,7 @@ impl<'a> Ck<'a> {
                 guards,
                 wants,
                 params: f.params.iter().cloned().collect(),
+                top: self.scopes.len() == 1,
                 public: sig.public,
             },
         );
@@ -1838,8 +2292,32 @@ impl<'a> Ck<'a> {
             .map(|(n, _)| n.clone())
             .collect();
         self.blocked.extend(odd);
+        // A program that leaves checks out believes what the ones that stay
+        // let through: there the test of a record or an enum by its name is
+        // the test of every part (`src/lower/shapes.rs`).
+        for (n, start, end) in &generated {
+            let text = match n.as_str() {
+                "_cg_named_record" => "_cg_whole_record",
+                "_cg_named_enum" => "_cg_whole_enum",
+                _ => continue,
+            };
+            let whole = Resolution::Rename {
+                start: *start,
+                end: *end,
+                text: text.into(),
+            };
+            self.audit.push(whole.clone());
+            self.elide.push(whole);
+        }
         let mut uses = std::mem::take(&mut self.fn_uses);
-        uses.extend(generated.into_iter().map(|(n, s, e)| (n, s, e, true)));
+        // A helper stands outside every function: a name in it is a
+        // built-in's where the file's function of that name is inside one.
+        uses.extend(
+            generated
+                .into_iter()
+                .filter(|(n, ..)| self.open_fns.get(n).is_some_and(|f| f.top))
+                .map(|(n, s, e)| (n, s, e, true)),
+        );
         let mut needs: HashSet<String> = HashSet::new();
         // A dispatcher beside a statement hands on what it was given: it
         // calls the doors. Its text with the functions themselves stays for
@@ -1847,11 +2325,21 @@ impl<'a> Ck<'a> {
         for d in std::mem::take(&mut self.dispatchers) {
             let arms = crate::lower::dispatch_arms(self.prog, &d.iface, &d.method);
             let opened = |f: &String| self.open_fns.contains_key(f) && !self.blocked.contains(f);
-            if !arms.iter().any(|(_, f)| opened(f)) {
+            // An `impl`'s function takes `self` to be what the `impl` is
+            // for, so the test that picks it looks at the whole value too.
+            let whole = |test: &str| {
+                test.replace("_cg_named_record(", "_cg_whole_record(")
+                    .replace("_cg_named_enum(", "_cg_whole_enum(")
+            };
+            if !arms
+                .iter()
+                .any(|(test, f)| opened(f) || whole(test) != *test)
+            {
                 continue;
             }
             let mut lines = String::new();
             for (test, f) in &arms {
+                let test = whole(test);
                 let call = if opened(f) {
                     needs.insert(f.clone());
                     format!("__cg_door_{f}")
@@ -2349,8 +2837,30 @@ impl<'a> Ck<'a> {
     /// else in the file is called so.
     fn fn_named(&self, n: &str) -> Option<&types::FnSig> {
         let at = self.blocks.iter().rev().find_map(|b| b.pulls.get(n));
+        // By the name alone only what the lowering wrote is found (an
+        // `impl`'s function): a function of the file's that no block around
+        // holds is not what the name means here, and a built-in of that
+        // name is cig's.
         at.and_then(|at| self.prog.fns.get(at))
-            .or_else(|| self.fns.get(n))
+            .or_else(|| self.fns.get(n).filter(|_| n.starts_with("_cg_")))
+    }
+
+    /// What the function a name means here writes and gives back. A name
+    /// that can mean something else when the line runs has what every
+    /// function of that name does; a variable has what the function values
+    /// bound to it do, and a parameter that holds a function is not
+    /// followed (the reference says so).
+    fn effects_of(&self, n: &str) -> Option<&crate::effects::Effects> {
+        if self.unsure(n) {
+            return self.effects.get(n);
+        }
+        if self.find_var(n).is_some() {
+            return self.effects.pack(n);
+        }
+        match self.blocks.iter().rev().find_map(|b| b.pulls.get(n)) {
+            Some(at) => self.effects.pull(*at),
+            None => self.effects.get(n),
+        }
     }
 
     /// Can a name mean something else when this line runs? What a function
@@ -2423,6 +2933,7 @@ impl<'a> Ck<'a> {
                     hides,
                     version: self.versions,
                     rem: None,
+                    made: None,
                 },
             );
         }
@@ -2505,7 +3016,7 @@ impl<'a> Ck<'a> {
                 let ExprKind::Ident(f) = &callee.kind else {
                     return None;
                 };
-                let fx = self.effects.get(f)?;
+                let fx = self.effects_of(f)?;
                 args.iter().enumerate().find_map(|(i, a)| {
                     if fx.returns.get(i) != Some(&true) {
                         return None;
@@ -2534,7 +3045,7 @@ impl<'a> Ck<'a> {
                 let ExprKind::Ident(f) = &callee.kind else {
                     return None;
                 };
-                let fx = self.effects.get(f)?;
+                let fx = self.effects_of(f)?;
                 args.iter().enumerate().find_map(|(i, a)| {
                     if fx.returns.get(i) != Some(&true) {
                         return None;
@@ -2632,7 +3143,7 @@ impl<'a> Ck<'a> {
             }
             return;
         }
-        let Some(fx) = self.effects.get(f).cloned() else {
+        let Some(fx) = self.effects_of(f).cloned() else {
             return;
         };
         for (i, a) in args.iter().enumerate() {
@@ -3109,7 +3620,9 @@ impl<'a> Ck<'a> {
                 value,
                 span,
             } => {
+                self.own_type_of(name, *span);
                 let bind = self.prog.bindings.get(&span.start).cloned();
+                let bind = bind.map(|b| self.arm_ty(b, value));
                 if let Some(b) = &bind {
                     self.validate_ty(b, At::default(), Some(*span), &[]);
                 }
@@ -3236,6 +3749,19 @@ impl<'a> Ck<'a> {
                 if !annotated && (!trusted || self.doubted.contains(&span.start)) {
                     self.doubt(name);
                 }
+                // A `stick` given what a function with no written result
+                // gives holds that from here on.
+                if !*mutable {
+                    if let Some(t) = self.shown(given).cloned() {
+                        self.set_all(name, move |v| v.made = Some(t.clone()));
+                    }
+                }
+                // What a pattern takes out of a value (`stick a = __cg_m1.a`)
+                // has its type from the lowering and no check written after
+                // it: it is as proven as the value matched.
+                if annotated && self.pattern_part(given) == Some(false) {
+                    self.doubt(name);
+                }
                 self.know_name(
                     if *mutable {
                         known::Name::Roll { at: span.start }
@@ -3297,11 +3823,20 @@ impl<'a> Ck<'a> {
                     let target = self.unwrap_check(v).map(|(i, _)| i).unwrap_or(v);
                     let t = self.infer(target);
                     self.copy_out(target, &t);
+                    if self.ctx.last().is_some_and(|c| c.outs.is_some()) {
+                        let out = self.way_out(target, &t);
+                        if let Some(outs) = self.ctx.last_mut().and_then(|c| c.outs.as_mut()) {
+                            outs.push(out);
+                        }
+                    }
                     if let Some((rt, f)) = ret {
                         let hint =
                             format!("expected `{rt}` here, because of the result type of `{f}`");
                         self.expect(target, &t, &rt, "E1217", hint);
                     }
+                } else if let Some(outs) = self.ctx.last_mut().and_then(|c| c.outs.as_mut()) {
+                    // A `snuff` with nothing after it gives `null`.
+                    outs.push(Out::Proven(Ty::Null));
                 } else if let Some((rt, f)) = ret {
                     // A `snuff` with nothing after it gives `null`.
                     if !matches!(rt, Ty::Any | Ty::Null | Ty::Opt(_) | Ty::Never) {
@@ -3365,7 +3900,7 @@ impl<'a> Ck<'a> {
                     let nf = self.facts(cond, false);
                     self.apply_facts(pos);
                     self.block(blk);
-                    let ended = ends(&blk.stmts) || Self::diverges(blk);
+                    let ended = ends(&blk.stmts, Some(&self.exits)) || Self::diverges(blk);
                     if arm {
                         self.scopes.pop();
                         self.arm = Some(ended);
@@ -3396,7 +3931,7 @@ impl<'a> Ck<'a> {
                     self.scopes.push(HashMap::new());
                     self.apply_facts(neg.clone());
                     self.block(b);
-                    if !(ends(&b.stmts) || Self::diverges(b)) {
+                    if !(ends(&b.stmts, Some(&self.exits)) || Self::diverges(b)) {
                         paths.push(self.flow());
                     }
                     self.scopes.pop();
@@ -3503,7 +4038,7 @@ impl<'a> Ck<'a> {
                 }
                 if let Some(h) = handler {
                     let mut paths: Vec<Flow> = Vec::new();
-                    if !(ends(&body.stmts) || Self::diverges(body)) {
+                    if !(ends(&body.stmts, Some(&self.exits)) || Self::diverges(body)) {
                         paths.push(self.flow());
                     }
                     // The handler starts wherever the body stopped: what the
@@ -3515,7 +4050,7 @@ impl<'a> Ck<'a> {
                         self.define(v, Ty::Any, true, false);
                     }
                     self.block(h);
-                    if !(ends(&h.stmts) || Self::diverges(h)) {
+                    if !(ends(&h.stmts, Some(&self.exits)) || Self::diverges(h)) {
                         paths.push(self.flow());
                     }
                     self.scopes.pop();
@@ -3570,6 +4105,7 @@ impl<'a> Ck<'a> {
         // assignment to a name it reads: a null check made where the function
         // is written says nothing inside it, and nothing the body finds out
         // is known where it is written.
+        self.own_type_of(&f.name, f.span);
         let outside = self.flow();
         let late = self.late_writes();
         self.reset_narrowing(&late);
@@ -3612,6 +4148,7 @@ impl<'a> Ck<'a> {
             ret: sig.as_ref().and_then(|s| s.ret.clone()),
             coughs: sig.as_ref().map(|s| s.coughs.clone()).unwrap_or_default(),
             try_depth: 0,
+            outs: self.deciding.contains(&f.span.start).then(Vec::new),
         });
         // A function is not inside the burn it is written in: it runs where
         // it is called.
@@ -3625,7 +4162,10 @@ impl<'a> Ck<'a> {
         {
             self.every_path_returns(&f.body, &rt, &shown_fn);
         }
-        self.ctx.pop();
+        if let Some(outs) = self.ctx.pop().and_then(|c| c.outs) {
+            self.ways
+                .insert(f.span.start, (outs, ends(&f.body.stmts, Some(&self.exits))));
+        }
         self.bounds.pop();
         self.scopes.pop();
         self.leave_function(around);
@@ -3639,7 +4179,7 @@ impl<'a> Ck<'a> {
         if matches!(ret, Ty::Any | Ty::Null | Ty::Opt(_) | Ty::Never) {
             return;
         }
-        if ends(&body.stmts) {
+        if ends(&body.stmts, Some(&self.exits)) {
             return;
         }
         let end = body.span.end;
@@ -4261,6 +4801,7 @@ impl<'a> Ck<'a> {
                             ret: None,
                             coughs: vec![],
                             try_depth: 1,
+                            outs: None,
                         });
                         let r = self.infer(x);
                         self.ctx.pop();
@@ -4274,6 +4815,7 @@ impl<'a> Ck<'a> {
                             ret: None,
                             coughs: vec![],
                             try_depth: 1,
+                            outs: None,
                         });
                         self.stmts(&b.stmts);
                         self.ctx.pop();
@@ -4616,6 +5158,27 @@ impl<'a> Ck<'a> {
 
     fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Ty {
         let prog = self.prog;
+        if matches!(&callee.kind, ExprKind::Ident(n) if n == "exit") && self.is_cigs("exit") {
+            self.exits.insert(callee.span.start);
+        }
+        // The lowering turns `str(` into its own `_cg_show(` wherever a file
+        // shows a record or an enum, without knowing what `str` names where
+        // the call stands. Where it is the file's own, the call is put back.
+        if matches!(&callee.kind, ExprKind::Ident(n) if n == "_cg_show")
+            && self.written_as(callee, "str")
+            && !self.is_cigs("str")
+        {
+            self.resolutions.push(Resolution::Rename {
+                start: callee.span.start,
+                end: callee.span.end,
+                text: "str".into(),
+            });
+            let own = Expr {
+                kind: ExprKind::Ident("str".into()),
+                ..callee.clone()
+            };
+            return self.call(&own, args, span);
+        }
         if let ExprKind::Ident(name) = &callee.kind {
             if self.find_var(name).is_none() {
                 if name == "_cg_check" && args.len() == 3 {
@@ -4734,6 +5297,11 @@ impl<'a> Ck<'a> {
                                 continue;
                             }
                             let what = format!("{}: {}", shown_name(name), s.params[i].name);
+                            if !later && self.interpolating == 0 && self.proven_value(a, at, want) {
+                                // An `Any` by its type, and proven.
+                                self.check_any(a, at, want, &what);
+                                continue;
+                            }
                             if self.interpolating > 0 || !self.check_at(a, want, &what, later) {
                                 // No check can be written here (inside a
                                 // string): the function keeps its guards.
@@ -5242,12 +5810,33 @@ impl<'a> Ck<'a> {
                             rd.name
                         );
                         if self.expect(v, t, &want, "E1201", hint) && needs_check(t, &want) {
-                            self.check_here(v, &want, &format!("{}.{n}", rd.name));
+                            self.check_any(v, t, &want, &format!("{}.{n}", rd.name));
                         }
                     }
                 }
             }
             let _ = given;
+            // The constructor tests a field against what the record declares,
+            // and a field declared `T` against nothing: one given a value
+            // that is not proven to be what `T` is here is checked where it
+            // is given, in a program that leaves its other checks out.
+            for (n, t, v) in &vals {
+                let Some((_, fty)) = rd.fields.iter().find(|(f, _)| f == n) else {
+                    continue;
+                };
+                if !mentions(fty, &gens) {
+                    continue;
+                }
+                let want = subst(fty, &gens, &binds);
+                if crate::lower::ty::checks(&want)
+                    && !needs_check(t, &want)
+                    && !self.proven_value(v, t, &want)
+                    && (self.interpolating > 0
+                        || !self.check_at(v, &want, &format!("{}.{n}", rd.name), true))
+                {
+                    self.loose.insert((span.start, span.end));
+                }
+            }
             // A record written out with every field, in the record's order,
             // is the map `_cg_record` makes of it, one key after another: as
             // a map written out it has one shape wherever it is made. A
@@ -5305,6 +5894,49 @@ impl<'a> Ck<'a> {
         )
     }
 
+    /// A variant made with every part proven or checked where it is given
+    /// is the map its constructor makes, written out: the constructor checks
+    /// each part again, and where checks are left out that check walks the
+    /// whole of what the variant carries (every child of a tree, at every
+    /// node). As a map written out it has one shape wherever it is made.
+    fn variant_written_out(&mut self, en: &str, v: &types::Variant, args: &[Expr], span: Span) {
+        // The lines a stretch of the call holds stay lines.
+        let lines =
+            |ck: &Self, from: usize, to: usize| "\n".repeat(ck.gap(from, to).matches('\n').count());
+        let head = format!("{{__enum: \"{en}\", __variant: \"{}\"", v.name);
+        let Some(first) = args.first() else {
+            self.elide.push(Resolution::Rename {
+                start: span.start,
+                end: span.end,
+                text: format!("{head}}}{}", lines(self, span.start, span.end)),
+            });
+            return;
+        };
+        self.elide.push(Resolution::Rename {
+            start: span.start,
+            end: first.span.start,
+            text: format!(
+                "{head}, {}: {}",
+                v.fields[0].0,
+                lines(self, span.start, first.span.start)
+            ),
+        });
+        for (i, pair) in args.windows(2).enumerate() {
+            let (from, to) = (pair[0].span.end, pair[1].span.start);
+            self.elide.push(Resolution::Rename {
+                start: from,
+                end: to,
+                text: format!(", {}: {}", v.fields[i + 1].0, lines(self, from, to)),
+            });
+        }
+        let last = args[args.len() - 1].span.end;
+        self.elide.push(Resolution::Rename {
+            start: last,
+            end: span.end,
+            text: format!("{}}}", lines(self, last, span.end)),
+        });
+    }
+
     fn enum_ctor(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Ty> {
         let prog = self.prog;
         for (en, ed) in &prog.enums {
@@ -5327,6 +5959,7 @@ impl<'a> Ck<'a> {
             let gens = ed.generics.clone();
             let params: Vec<Ty> = v.fields.iter().map(|(_, t)| t.clone()).collect();
             let mut binds = HashMap::new();
+            let said = self.diags.len();
             let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer(a)).collect();
             if arg_tys.len() != params.len() {
                 self.err(
@@ -5346,15 +5979,43 @@ impl<'a> Ck<'a> {
                 for (p, t) in params.iter().zip(&arg_tys) {
                     unify(p, t, &gens, &mut binds);
                 }
+                // What a variant carries is believed wherever the enum is:
+                // each part is proven, or checked where it is given (an
+                // `Any` always, as before; a `List<Any>` for a `List<Int>`
+                // where the program leaves its other checks out).
+                let mut whole = true;
                 for (i, (p, t)) in params.iter().zip(&arg_tys).enumerate() {
                     let want = subst(p, &gens, &binds);
                     let hint = format!(
                         "expected `{want}` here, because of field `{}` of `{en}.{vn}`",
                         v.fields[i].0
                     );
-                    if self.expect(&args[i], t, &want, "E1201", hint) && needs_check(t, &want) {
-                        let what = format!("{en}.{vn} {}", v.fields[i].0);
-                        self.check_here(&args[i], &want, &what);
+                    if !self.expect(&args[i], t, &want, "E1201", hint) {
+                        whole = false;
+                        continue;
+                    }
+                    let what = format!("{en}.{vn} {}", v.fields[i].0);
+                    if needs_check(t, &want) {
+                        whole &= self.check_any(&args[i], t, &want, &what);
+                    } else if crate::lower::ty::checks(&want)
+                        && !self.proven_value(&args[i], t, &want)
+                    {
+                        whole &=
+                            self.interpolating == 0 && self.check_at(&args[i], &want, &what, true);
+                    }
+                }
+                if whole {
+                    // A variant fits whatever the enum's other parameters
+                    // are: `Ok(1)` is a `Result<Int, E>` for every `E`.
+                    let made = Ty::Enum(
+                        en.clone(),
+                        gens.iter()
+                            .map(|g| binds.get(g).cloned().unwrap_or(Ty::Never))
+                            .collect(),
+                    );
+                    self.whole.insert((span.start, span.end), made);
+                    if self.interpolating == 0 && self.diags.len() == said {
+                        self.variant_written_out(en, v, args, span);
                     }
                 }
             }
@@ -5366,6 +6027,57 @@ impl<'a> Ck<'a> {
             ));
         }
         None
+    }
+
+    /// `xs.sort()`, `min`, `max`, `sort_by` with a record as its key and
+    /// `unique` on a list of records or enums go by the type's own `impl
+    /// Ord` or `impl Eq` where it has one, as `<` and `==` do (#59). cig's
+    /// own methods would order and compare the maps the records are.
+    fn own_order(
+        &mut self,
+        receiver: &Expr,
+        recv: &Ty,
+        name: &str,
+        args: &[Expr],
+        safe: bool,
+        span: Span,
+    ) {
+        let (Ty::List(el) | Ty::ListView(el)) = recv else {
+            return;
+        };
+        let (helper, iface, method, of) = match (name, args.len()) {
+            ("sort", 0) => ("_cg_sorted", "Ord", "cmp", (**el).clone()),
+            ("min", 0) => ("_cg_least", "Ord", "cmp", (**el).clone()),
+            ("max", 0) => ("_cg_most", "Ord", "cmp", (**el).clone()),
+            ("unique", 0) => ("_cg_distinct", "Eq", "eq", (**el).clone()),
+            ("sort_by", 1) => match self.last_args.first() {
+                Some(Ty::Fn(_, key)) => ("_cg_sorted_by", "Ord", "cmp", (**key).clone()),
+                _ => return,
+            },
+            _ => return,
+        };
+        let of = strip_opt(&of);
+        if !matches!(of, Ty::Record(..) | Ty::Enum(..)) || self.select(iface, &of).is_err() {
+            return;
+        }
+        // The helper takes what compares two values: the dispatcher, which
+        // picks the `impl` by the value and goes through its door.
+        let params = if args.is_empty() { "xs" } else { "xs, key" };
+        let Some(func) = self.local(|n| {
+            format!(
+                "pull {n}({params}) {{ snuff {helper}({params}, _cg_dispatch_{iface}_{method}) }}"
+            )
+        }) else {
+            return;
+        };
+        self.resolutions.push(Resolution::Method {
+            recv_start: receiver.span.start,
+            recv_end: receiver.span.end,
+            call_end: span.end,
+            func,
+            has_args: !args.is_empty(),
+            safe,
+        });
     }
 
     /// `receiver.name(...)` with `name` from interface `iface`, picked by
@@ -5549,7 +6261,9 @@ impl<'a> Ck<'a> {
                 _ => {}
             }
             self.soft = self.soft_target(receiver);
-            self.apply_sig(&format!(".{name}"), &s, args, span, binds)
+            let t = self.apply_sig(&format!(".{name}"), &s, args, span, binds);
+            self.own_order(receiver, &recv, name, args, safe, span);
+            t
         } else {
             // an interface method, picked by the receiver's type
             let candidates: Vec<(&types::InterfaceDecl, &types::FnSig)> = prog
@@ -5716,9 +6430,11 @@ impl<'a> Ck<'a> {
 /// Does a value of type `found` need a check when the program runs to be
 /// sure it fits `want`?
 /// Does this statement list always end in a `snuff` or a `cough` (or a call
-/// that never returns)?
-fn ends(ss: &[Stmt]) -> bool {
-    ss.iter().any(stmt_ends) || match_ends(ss)
+/// that never returns)? `exits`: the calls of `exit` that are cig's where
+/// they stand, by where each is written; without it the name is taken at its
+/// word, which is enough for a warning.
+fn ends(ss: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
+    ss.iter().any(|s| stmt_ends(s, exits)) || match_ends(ss, exits)
 }
 
 /// Does the condition start with `not <done flag>`: an arm of a lowered `match`?
@@ -5749,23 +6465,45 @@ fn is_match_arm(s: &Stmt) -> bool {
 
 /// A lowered `match` is a run of `if not done and ... { }` arms with no
 /// `else`; the checker already refuses one that is not exhaustive (E1211), so
-/// when every arm ends the match does too. A guarded arm ends in an inner
-/// `if (guard) { ... }`, which an unguarded arm after it covers.
-fn match_ends(ss: &[Stmt]) -> bool {
+/// when every arm ends the match does too.
+fn match_ends(ss: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
     let arms: Vec<&Stmt> = ss.iter().filter(|s| is_match_arm(s)).collect();
     !arms.is_empty()
         && arms.iter().all(|s| match s {
             Stmt::If { branches, .. } => {
                 let b = &branches[0].1.stmts;
-                ends(b)
-                    || matches!(b.last(), Some(Stmt::If { branches, otherwise: None, .. })
-                        if branches.iter().all(|(_, x)| ends(&x.stmts)))
+                ends(b, exits) || guarded_arm_ends(b, exits)
             }
             _ => false,
         })
 }
 
-fn stmt_ends(s: &Stmt) -> bool {
+/// An arm with a guard lowers to `if (guard) { done = true; body }` as the
+/// arm's last statement: where the guard does not hold a later arm takes the
+/// value (the cover check has seen to that), so the arm ends when the body
+/// under the guard does. An arm with no guard sets the flag itself, in front
+/// of its body: an `if` with no `else` at the end of that body is the
+/// body's own, and falling out of it is falling out of the `match`.
+fn guarded_arm_ends(arm: &[Stmt], exits: Option<&HashSet<usize>>) -> bool {
+    let Some(Stmt::If {
+        branches,
+        otherwise: None,
+        ..
+    }) = arm.last()
+    else {
+        return false;
+    };
+    let [(_, under)] = branches.as_slice() else {
+        return false;
+    };
+    let sets_done = matches!(under.stmts.first(), Some(Stmt::Assign {
+        target: AssignTarget::Var(n, _),
+        ..
+    }) if n.starts_with("__cg_d"));
+    sets_done && ends(&under.stmts, exits)
+}
+
+fn stmt_ends(s: &Stmt, exits: Option<&HashSet<usize>>) -> bool {
     match s {
         Stmt::Snuff { .. } | Stmt::Cough { .. } => true,
         Stmt::If {
@@ -5773,8 +6511,8 @@ fn stmt_ends(s: &Stmt) -> bool {
             otherwise,
             ..
         } => {
-            otherwise.as_ref().is_some_and(|b| ends(&b.stmts))
-                && branches.iter().all(|(_, b)| ends(&b.stmts))
+            otherwise.as_ref().is_some_and(|b| ends(&b.stmts, exits))
+                && branches.iter().all(|(_, b)| ends(&b.stmts, exits))
         }
         // `while true { ... }` with no `break` never falls out.
         Stmt::While { cond, body, .. } => {
@@ -5786,20 +6524,23 @@ fn stmt_ends(s: &Stmt) -> bool {
             finally,
             ..
         } => {
-            finally.as_ref().is_some_and(|b| ends(&b.stmts))
-                || (ends(&body.stmts) && handler.as_ref().is_none_or(|h| ends(&h.stmts)))
+            finally.as_ref().is_some_and(|b| ends(&b.stmts, exits))
+                || (ends(&body.stmts, exits)
+                    && handler.as_ref().is_none_or(|h| ends(&h.stmts, exits)))
         }
         Stmt::Burn { body, unburn, .. } => {
-            ends(&body.stmts) && unburn.as_ref().is_none_or(|u| ends(&u.stmts))
+            ends(&body.stmts, exits) && unburn.as_ref().is_none_or(|u| ends(&u.stmts, exits))
         }
-        Stmt::Expr(e) => never_returns(e),
+        Stmt::Expr(e) => never_returns(e, exits),
         _ => false,
     }
 }
 
-fn never_returns(e: &Expr) -> bool {
+/// A call of cig's `exit`: the program ends there.
+fn never_returns(e: &Expr, exits: Option<&HashSet<usize>>) -> bool {
     matches!(&e.kind, ExprKind::Call { callee, .. }
-        if matches!(&callee.kind, ExprKind::Ident(n) if n == "exit"))
+        if matches!(&callee.kind, ExprKind::Ident(n) if n == "exit")
+            && exits.is_none_or(|x| x.contains(&callee.span.start)))
 }
 
 /// A `break` that leaves this loop (not one inside a loop nested in it).

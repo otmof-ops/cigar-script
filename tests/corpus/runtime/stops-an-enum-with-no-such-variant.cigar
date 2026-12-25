@@ -1,0 +1,6 @@
+strength medium
+# A variant the enum does not have.
+pull loose(v: Any) -> Any { snuff v }
+enum E { A(Int), B }
+stick e: E = loose({__enum: "E", __variant: "Zed"})
+exhale e

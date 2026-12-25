@@ -1,0 +1,11 @@
+strength full
+# A `pull` is there from its block's first statement on, wherever it is written.
+record Bag { items: List<Int> }
+pull eat(owned b: Bag) -> Int { snuff b.items.len() }
+pull outer() -> Int {
+  stick bag = Bag { items: [1] }
+  stick n = eat(move bag)
+  pull peek() -> Int { snuff bag.items.len() }
+  snuff n + peek()
+}
+exhale outer()

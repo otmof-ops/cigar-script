@@ -1,0 +1,9 @@
+strength medium
+# The name of a function that gives a number is a variable's by the time the call runs.
+pull make() { snuff 1 }
+pull outer() -> Int {
+  pull user() -> Int { snuff make() }
+  stick make = pack() => "text"
+  snuff user()
+}
+exhale type_of(outer())

@@ -1,0 +1,19 @@
+strength medium
+stick a: Text = "x" +
+  "y"
+stick b: Int =
+  1 +
+  2
+roll c: Bool = a == "xy" and
+  b == 3
+stick d: List<Int> = [1, 2] >>
+  reversed()
+pull reversed(xs: List<Int>) -> List<Int> { snuff xs.reverse() }
+pull total(n: Int) -> Int {
+  stick t: Int = n *
+    2
+  snuff t
+}
+c = c and
+  total(2) == 4
+exhale a, b, c, d

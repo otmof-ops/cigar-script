@@ -1,0 +1,10 @@
+strength medium
+# The same with a record and a second way out.
+record P { x: Int }
+pull g(n: Int) { if n > 0 { snuff P { x: 1 } } }
+pull f(n: Int) {
+  if n > 5 { snuff P { x: 2 } }
+  snuff g(n)
+}
+stick p: P = f(0)
+exhale "got", p
