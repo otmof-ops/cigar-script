@@ -1,0 +1,12 @@
+strength medium
+pull f(k: Int, start: Text?) -> Int {
+  roll x: Text? = start
+  if x != null {
+    match k {
+      1 => x = null
+      _ => snuff x.len()
+    }
+  }
+  snuff 0
+}
+exhale f(2, "ab")

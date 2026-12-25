@@ -1,0 +1,8 @@
+strength medium
+roll x = 1
+pull f() -> Int {
+  roll x = "a"
+  x = "b"
+  snuff x.len()
+}
+exhale x + f()

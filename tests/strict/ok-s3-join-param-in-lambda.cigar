@@ -1,0 +1,6 @@
+strength medium
+pull f(x: Text?, xs: List<Int>) -> List<Int> {
+  if x == null { snuff [] }
+  snuff xs.map(pack(v) => v + x.len())
+}
+exhale f("ab", [1, 2])

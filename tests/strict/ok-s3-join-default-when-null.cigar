@@ -1,0 +1,7 @@
+strength medium
+pull f(start: Text?) -> Int {
+  roll x: Text? = start
+  if x == null { x = "d" }
+  snuff x.len()
+}
+exhale f(null)

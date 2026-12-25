@@ -1,0 +1,8 @@
+strength medium
+record R { n: Int? }
+pull f() -> Int {
+  roll r = R { n: null }
+  r.n += 1
+  snuff 0
+}
+exhale f()

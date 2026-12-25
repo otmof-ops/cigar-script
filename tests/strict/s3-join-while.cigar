@@ -1,0 +1,10 @@
+strength medium
+pull f(c: Bool) -> Int {
+  roll x: Text? = null
+  while c {
+    x = "a"
+    break
+  }
+  snuff x.len()
+}
+exhale f(false)

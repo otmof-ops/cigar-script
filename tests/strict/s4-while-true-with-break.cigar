@@ -1,0 +1,8 @@
+strength medium
+pull f(c: Bool) -> Int {
+  while true {
+    if c { break }
+    snuff 1
+  }
+}
+exhale f(true)

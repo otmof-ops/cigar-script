@@ -1,0 +1,9 @@
+strength medium
+pull f(x: Text?) -> Int {
+  roll n = 0
+  if x != null {
+    for i in 1..3 { n += x.len() }
+  }
+  snuff n
+}
+exhale f("ab")

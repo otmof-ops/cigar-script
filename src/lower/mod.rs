@@ -3308,7 +3308,11 @@ impl<'a> L<'a> {
             let mut head = format!("if not {done} and {test} {{ ");
             let mut offsets = Vec::new();
             for (name, subj, t) in &binds {
-                offsets.push((head.len(), t.clone()));
+                // A name for the whole value matched takes the value's own
+                // type: the checker knows it, and the lowering does not.
+                if !(subj == &msub && *t == Ty::Any) {
+                    offsets.push((head.len(), t.clone()));
+                }
                 head.push_str(&format!("stick {name} = {subj}; "));
             }
             let assign = if is_value {

@@ -1,0 +1,7 @@
+strength medium
+pull f(n: Int?) -> Int {
+  roll t = 0
+  for i in 1..n { t += i }
+  snuff t
+}
+exhale f(null)

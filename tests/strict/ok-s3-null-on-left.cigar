@@ -1,0 +1,6 @@
+strength medium
+pull f(x: Text?) -> Int {
+  if null != x { snuff x.len() }
+  snuff 0
+}
+exhale f("abc")

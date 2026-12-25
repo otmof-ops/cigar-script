@@ -1,0 +1,4 @@
+strength medium
+stick xs: List<Int> = [1]
+stick k: Text = "a"
+exhale xs[k]

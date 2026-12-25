@@ -1,0 +1,9 @@
+strength medium
+roll x: Text? = "a"
+pull clear() { x = null }
+if x != null {
+  for i in 1..3 {
+    exhale x.len()
+    clear()
+  }
+}

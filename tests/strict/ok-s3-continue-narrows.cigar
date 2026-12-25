@@ -1,0 +1,10 @@
+strength medium
+pull f(xs: List<Text?>) -> Int {
+  roll n = 0
+  for x in xs {
+    if x == null { continue }
+    n += x.len()
+  }
+  snuff n
+}
+exhale f(["a", null])

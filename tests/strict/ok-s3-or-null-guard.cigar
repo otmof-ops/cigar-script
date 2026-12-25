@@ -1,0 +1,3 @@
+strength medium
+pull f(x: Text?) -> Bool { snuff x == null or x.len() == 0 }
+exhale f(null), f("a")

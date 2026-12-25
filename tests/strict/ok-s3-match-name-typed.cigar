@@ -1,0 +1,8 @@
+strength medium
+pull f(n: Int) -> Int {
+  match n {
+    0 => snuff 0
+    v => snuff v + 1
+  }
+}
+exhale f(3)

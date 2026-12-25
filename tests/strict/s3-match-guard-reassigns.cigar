@@ -1,0 +1,16 @@
+strength medium
+roll x: Text? = "a"
+pull clear() -> Bool {
+  x = null
+  snuff false
+}
+pull f(k: Int) -> Int {
+  if x != null {
+    match k {
+      1 if clear() => snuff 0
+      _ => snuff x.len()
+    }
+  }
+  snuff 0
+}
+exhale f(1)

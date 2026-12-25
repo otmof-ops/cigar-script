@@ -1,0 +1,15 @@
+strength medium
+pull next(i: Int) -> Text? {
+  if i > 2 { snuff "done" }
+  snuff null
+}
+pull f() -> Int {
+  roll x: Text? = null
+  roll i = 0
+  while x == null {
+    i += 1
+    x = next(i)
+  }
+  snuff x.len()
+}
+exhale f()

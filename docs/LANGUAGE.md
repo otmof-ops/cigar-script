@@ -190,14 +190,14 @@ page; until then the message carries the whole explanation.
 | `E1206` | a record literal gives a field the record does not have. Also at run time |
 | `E1207` | a variant the enum does not have |
 | `E1208` | a variant given the wrong fields: too many or too few, a name it does not have, names and positions mixed, or a variant that carries fields built without them. Also at run time |
-| `E1209` | `null` where the type is not optional |
+| `E1209` | `null` where the type is not optional; a `T?` used as a `T` (a method, a field, an index, arithmetic, `<`, `x += 1`, a `for` over it, an index or an end of a range) with no check for `null` that holds there |
 | `E1211` | a `match` that does not cover every case: lists the missing ones |
 | `E1212` | a `match` or an arm `cigar` cannot read: a pattern it does not know, an arm with no `=>`, a `match` nested as an arm's result, or a `match` that is neither a statement nor bound by `stick`, `roll`, an assignment or `snuff` |
 | `E1213` | a block as the arm of a `match` used as a value |
 | `E1214` | a record that names a field twice, an enum that names a variant twice, or a record, enum or interface name declared twice |
 | `E1215` | an assignment to a `stick`, a write through a `stick`-bound path (its field, element, or a mutating method), or an attempt to write a `ListView<T>` |
 | `E1216` | a call with the wrong number of arguments |
-| `E1217` | a `snuff` whose value is not the function's declared result |
+| `E1217` | a `snuff` whose value is not the function's declared result; a `snuff` with no value, or a path that ends with none, in a function declared `-> T` |
 | `E1218` | a `cough` of a record the function's `coughs` list does not hold |
 | `E1219` | a `?` that cannot send its error anywhere: outside a function, inside a `pack`, in a function whose result is not a `Result`, on a value that is not a `Result`, or with an error that does not fit the function's. Also coughed at run time when an untyped value reaches `?` and is not a `Result` |
 | `E1230` | a type argument doesn't implement a bound: the type a call gives a bounded type parameter has no `impl` of one of its interfaces ("`Point` doesn't implement `Ord`, which `max` needs for `T`"); the hint names the bound and the `impl` to write. Also a generic `impl` whose pattern fits a type its own bound does not hold for, and an operator on a record or a bounded `T` with no `impl` of the operator's interface ("`Vec2` doesn't implement `Add`, which `+` needs"); and a `Map<K, V>` key or `Set<T>` element type without `Hash` or `Eq` |
@@ -215,7 +215,7 @@ page; until then the message carries the whole explanation.
 | `E1304` | a name a module does not have |
 | `E1311` | an `impl` that leaves out a method its interface declares, or an `impl` written wrongly |
 | `E1312` | an `impl` method whose signature is not the interface's |
-| `E1313` | a method called on a type that has no `impl` giving it that method; on a bounded type parameter, a method none of its bounds declares |
+| `E1313` | a method called on a type that has no `impl` giving it that method; a method a built-in type does not have (`n.len()` on an `Int`); on a bounded type parameter, a method none of its bounds declares |
 
 **Layers** (medium and full)
 
@@ -749,13 +749,35 @@ type system are written; each rule has programs in `tests/corpus` and
 - **A `T?` is not a `T`.** A method call, field, index or arithmetic on a
   `T?` is `E1209` unless the checker has narrowed it on that path:
   `if x != null { ... }`, `if x == null { snuff ... }` and the rest of the
-  block, `x != null and ...`, `while x != null`, `x ?? d`, `x?.f`, or an
-  assignment of a value that is not null. Narrowing ends at an assignment that
-  may be null and at any call that could run a function assigning the name.
+  block, `x != null and ...`, `while x != null`, the code after a
+  `while x == null` with no `break`, a `match` arm after `null =>`, `x ?? d`,
+  `x?.f`, or an assignment of a value that is not null. The same goes for
+  `<`, `<=`, `>` and `>=`, for `x += 1`, for a `for` over it, and for an index
+  or an end of a range. `x?.f` is itself a `T?`: cig's `?.` gives `null` and
+  goes on, so each step after it needs its own (`r?.name?.len()`).
+  - **Narrowing follows the paths.** Where paths meet (after an `if`, a
+    `match`, a loop, a `try`) a name keeps what was found only when every
+    path that gets there found the same: `if c { x = "a" }` leaves `x` a
+    `Text?`, and `if x == null { x = "d" }` leaves it a `Text`. A loop's turn
+    starts after any earlier turn, and an `ashtray` wherever its `try`
+    stopped, so what the loop or the `try` may assign is not known there.
+  - **Narrowing ends** at an assignment that may be null and at any call that
+    could run a function assigning the name, in a function or function value
+    written at any depth.
+  - **A function runs later.** The body of a `pull` or a `pack` does not take
+    a check from where it is written on a name that is assigned anywhere it
+    could be by then: bind the checked value to a `stick` and read that. A
+    `stick` and a parameter nothing assigns keep theirs.
+  - **A name a `match` arm binds** (`v => ...`) has the type of the value
+    matched, without the `null` when an arm `null =>` with no guard is above.
+- **A built-in type has the methods cig gives it.** A method an `Int`, a
+  `Float`, a `Bool`, a `Text`, a `List` or a `Map` does not have, and no
+  `impl` gives it, is `E1313`: it would stop the program at that call. A list
+  is indexed by an `Int`, and a range runs between two (`E1201` otherwise).
 - **Every path returns.** A function whose result is not `T?`, `Null` or `Any`
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on
-  the branch that lacks one.
+  the branch that lacks one, and so is a `snuff` with nothing after it.
 - **Errors are `cough`, or values.** A function says what it may cough in
   its signature (`coughs ParseError`, E1218), and a function can instead
   return a **`Result<T, E>`**, which holds either `Ok(value)` or
@@ -764,7 +786,13 @@ type system are written; each rule has programs in `tests/corpus` and
   below. `cough` stays the everyday form; the `Result` is what code at full
   strength handles as a value.
 - **Inference.** `stick x = e` takes `e`'s type, and so does `roll x = e` (a
-  `roll` first set to `null` is `Any`). An unannotated parameter is `Any`,
+  `roll` first set to `null` is `Any`). A `roll` with no written type that is
+  later assigned another type is the wider type from the line that declares
+  it, since a function or a loop's next turn may read it after the
+  assignment: an `Int` later set to `null` is an `Int?`, checked as one, and
+  an `Int` later set to a text is `Any` at medium (checked when the program
+  runs) and `E1201` at full, where a name holds one type unless `Any` is
+  written. An unannotated parameter is `Any`,
   and an unannotated result is `Any` to callers: **signatures are the
   boundary.**
 - **`Result` and `?`.** `Result<T, E>` is built in: an enum with the

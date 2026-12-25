@@ -1,0 +1,9 @@
+strength medium
+pull f(x: Int?) -> Int {
+  stick r = match x {
+    null => 0
+    v => v + 1
+  }
+  snuff r
+}
+exhale f(null), f(1)

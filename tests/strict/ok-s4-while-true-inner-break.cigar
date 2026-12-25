@@ -1,0 +1,10 @@
+strength medium
+pull f(xs: List<Int>) -> Int {
+  while true {
+    for x in xs {
+      if x > 1 { break }
+    }
+    snuff 1
+  }
+}
+exhale f([1, 2])

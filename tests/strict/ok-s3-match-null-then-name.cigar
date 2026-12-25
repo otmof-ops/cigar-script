@@ -1,0 +1,8 @@
+strength medium
+pull f(x: Text?) -> Int {
+  match x {
+    null => snuff 0
+    v => snuff v.len()
+  }
+}
+exhale f(null), f("abc")

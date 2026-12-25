@@ -1,0 +1,11 @@
+strength medium
+pull outer() -> Int {
+  roll x: Text? = "a"
+  pull clear() { x = null }
+  if x != null {
+    clear()
+    snuff x.len()
+  }
+  snuff 0
+}
+exhale outer()

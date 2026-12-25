@@ -1,0 +1,8 @@
+strength medium
+pull other() -> Int { snuff 1 }
+pull f(x: Text?) -> Int {
+  if x == null { snuff 0 }
+  stick n = other()
+  snuff x.len() + n
+}
+exhale f("ab")

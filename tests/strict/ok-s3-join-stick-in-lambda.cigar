@@ -1,0 +1,6 @@
+strength medium
+pull get() -> Text? { snuff "ab" }
+stick x: Text? = get()
+if x != null {
+  exhale [1, 2].map(pack(v) => v + x.len())
+}

@@ -142,9 +142,39 @@ pub fn check_all_strength(
     strength: Option<Strength>,
 ) -> Output {
     let prog = normalize(prog);
-    let mut ck = Ck::new(&prog, original);
+    // A `roll` with no written type takes the type of what it is first set
+    // to, and an assignment of another type widens it. A function body, or a
+    // loop's next turn, reads it after that assignment though it is written
+    // before, so the wider type has to hold from the declaration: when a pass
+    // widens a name, the file is checked again with what was found. The third
+    // such pass calls what is still widening `Any`, which nothing widens.
+    let mut seeds: HashMap<usize, Ty> = HashMap::new();
+    let mut pass = 0;
+    loop {
+        let (out, widened) = check_pass(ast, &prog, original, source, strength, &seeds);
+        if widened.is_empty() || pass == 3 {
+            return out;
+        }
+        for (decl, t) in widened {
+            seeds.insert(decl, if pass == 2 { Ty::Any } else { t });
+        }
+        pass += 1;
+    }
+}
+
+/// One pass of the check, given what earlier passes saw widened.
+fn check_pass(
+    ast: &Program,
+    prog: &types::Program,
+    original: &dyn Fn(usize) -> usize,
+    source: &str,
+    strength: Option<Strength>,
+    seeds: &HashMap<usize, Ty>,
+) -> (Output, HashMap<usize, Ty>) {
+    let mut ck = Ck::new(prog, original);
     ck.source = source;
     ck.strength = strength;
+    ck.seeds = seeds.clone();
     ck.validate_decls();
     ck.validate_bounds();
     ck.check_impls();
@@ -152,21 +182,40 @@ pub fn check_all_strength(
     ck.check_derives();
     ck.scopes.push(HashMap::new());
     // A function declared anywhere in the file may be called before the point
-    // where it is written (cig hoists `pull`s): what it assigns that is not
-    // its own is known up front.
-    for s in &ast.body {
-        if let Stmt::Pull(f) = s {
-            let names = free_assigned(f);
-            ck.closure_assigned.extend(names);
-        }
-    }
+    // where it is written (cig hoists `pull`s), and a function value may run
+    // at any call: what each assigns that is not its own is known up front,
+    // for the functions and function values written at any depth.
+    let (mut by_pulls, mut by_packs) = (HashSet::new(), HashSet::new());
+    lint::walk_stmts(
+        &ast.body,
+        &mut |s| {
+            if let Stmt::Pull(f) = s {
+                by_pulls.extend(free_assigned(f));
+            }
+        },
+        &mut |e| {
+            if let ExprKind::Lambda {
+                body: LambdaBody::Block(b),
+                ..
+            } = &e.kind
+            {
+                by_packs.extend(assigned(&b.stmts));
+            }
+        },
+    );
+    ck.closure_assigned.extend(by_pulls);
+    ck.closure_assigned.extend(by_packs);
+    ck.top_assigned = assigned(&ast.body);
     ck.stmts(&ast.body);
-    Output {
-        errors: ck.diags,
-        warnings: ck.warnings,
-        resolutions: ck.resolutions,
-        layers: ck.layers,
-    }
+    (
+        Output {
+            errors: ck.diags,
+            warnings: ck.warnings,
+            resolutions: ck.resolutions,
+            layers: ck.layers,
+        },
+        ck.widened,
+    )
 }
 
 // ---------------------------------------------------------------- types
@@ -521,6 +570,11 @@ struct Var {
     /// What a `stick` folds to when the checker can see its whole value
     /// (`stick n = 250`, `stick m = n + 10`): the number it always is.
     konst: Option<i64>,
+    /// Where a `roll` with no written type is declared (0 for any other
+    /// name): what a later assignment widens it to is kept under it.
+    decl: usize,
+    /// A copy a null check made in an inner scope, not the name's own entry.
+    narrowed: bool,
 }
 
 struct FnCtx {
@@ -571,6 +625,20 @@ struct Ck<'a> {
     /// Names a closure written so far assigns to: a call may run it, so a
     /// null check on one does not outlast a call.
     closure_assigned: HashSet<String>,
+    /// Names the file's own statements assign, outside every function: a
+    /// function body can run after any of them.
+    top_assigned: HashSet<String>,
+    /// What each function being checked assigns, at any depth: a function
+    /// value written in it can run after any of them.
+    fn_assigned: Vec<HashSet<String>>,
+    /// Set for the statement that is an arm of a lowered `match`, and read
+    /// back as whether the arm's path ended.
+    arm: Option<bool>,
+    /// The type of each `roll` with no written type that an earlier pass saw
+    /// an assignment widen, by where it is declared.
+    seeds: HashMap<usize, Ty>,
+    /// What this pass saw widened.
+    widened: HashMap<usize, Ty>,
     seen: HashSet<(&'static str, usize, usize)>,
 }
 
@@ -617,6 +685,11 @@ impl<'a> Ck<'a> {
             impl_self,
             ctx: vec![],
             closure_assigned: HashSet::new(),
+            top_assigned: HashSet::new(),
+            seeds: HashMap::new(),
+            widened: HashMap::new(),
+            fn_assigned: Vec::new(),
+            arm: None,
             seen: HashSet::new(),
         }
     }
@@ -1003,8 +1076,34 @@ impl<'a> Ck<'a> {
                     mutable,
                     annotated,
                     konst: None,
+                    decl: 0,
+                    narrowed: false,
                 },
             );
+        }
+    }
+
+    /// A `roll` with no written type has, from the line that declares it,
+    /// the widest type any assignment gives it: an earlier pass over the
+    /// file found it. What it is first set to still narrows it.
+    fn seed(&mut self, n: &str, decl: usize) {
+        let wide = self.seeds.get(&decl).cloned();
+        if let Some(v) = self.scopes.last_mut().and_then(|s| s.get_mut(n)) {
+            v.decl = decl;
+            if let Some(w) = wide {
+                let first = v.declared.clone();
+                let w = join(&w, &first);
+                v.ty = match &w {
+                    Ty::Opt(i)
+                        if !matches!(first, Ty::Any | Ty::Null | Ty::Opt(_))
+                            && assignable(&first, i) =>
+                    {
+                        first
+                    }
+                    _ => w.clone(),
+                };
+                v.declared = w;
+            }
         }
     }
 
@@ -1124,23 +1223,118 @@ impl<'a> Ck<'a> {
     fn narrow(&mut self, n: &str, ty: Ty) {
         if let Some(v) = self.find_var(n).cloned() {
             if let Some(s) = self.scopes.last_mut() {
-                s.insert(n.to_string(), Var { ty, ..v });
+                // The name's own scope: its entry is the one to change.
+                if let Some(own) = s.get_mut(n) {
+                    own.ty = ty;
+                    return;
+                }
+                s.insert(
+                    n.to_string(),
+                    Var {
+                        ty,
+                        narrowed: true,
+                        ..v
+                    },
+                );
             }
         }
     }
 
+    /// Changes a name's entry and the narrowed copies of it in the scopes
+    /// inside. A name of an outer scope that it shadows is another name.
     fn set_all(&mut self, n: &str, f: impl Fn(&mut Var)) {
-        for s in self.scopes.iter_mut() {
+        for s in self.scopes.iter_mut().rev() {
             if let Some(v) = s.get_mut(n) {
                 f(v);
+                if !v.narrowed {
+                    break;
+                }
             }
         }
     }
 
+    /// A `stick` is never assigned, so what a check found about one stays.
     fn reset_narrowing(&mut self, names: &HashSet<String>) {
         for n in names {
-            self.set_all(n, |v| v.ty = v.declared.clone());
+            self.set_all(n, |v| {
+                if v.mutable {
+                    v.ty = v.declared.clone()
+                }
+            });
         }
+    }
+
+    /// The type each name that can be assigned has at this point, scope by
+    /// scope, with the type it was declared.
+    fn flow(&self) -> Flow {
+        self.scopes
+            .iter()
+            .map(|s| {
+                s.iter()
+                    .filter(|(_, v)| v.mutable)
+                    .map(|(n, v)| (n.clone(), (v.ty.clone(), v.declared.clone())))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Goes back to what `flow` read, to start another path from the same
+    /// point. A name an assignment widened since keeps the wider type.
+    fn set_flow(&mut self, f: &Flow) {
+        for (s, saved) in self.scopes.iter_mut().zip(f) {
+            for (n, (ty, declared)) in saved {
+                if let Some(v) = s.get_mut(n) {
+                    v.ty = if v.declared == *declared {
+                        ty.clone()
+                    } else {
+                        v.declared.clone()
+                    };
+                }
+            }
+        }
+    }
+
+    /// Where paths meet: a name keeps what a null check or an assignment
+    /// found only when every path that gets here found the same.
+    fn join_flow(&mut self, paths: &[Flow]) {
+        let Some((first, rest)) = paths.split_first() else {
+            return;
+        };
+        for (i, s) in self.scopes.iter_mut().enumerate() {
+            let Some(saved) = first.get(i) else { continue };
+            for (n, (ty, declared)) in saved {
+                let Some(v) = s.get_mut(n) else { continue };
+                let same = v.declared == *declared
+                    && rest.iter().all(|p| {
+                        p.get(i)
+                            .and_then(|q| q.get(n))
+                            .is_some_and(|(t, d)| t == ty && d == declared)
+                    });
+                v.ty = if same { ty.clone() } else { v.declared.clone() };
+            }
+        }
+    }
+
+    /// What running `ss` may assign: the names it assigns itself and, when
+    /// it calls anything, the names a function or a function value assigns.
+    fn writes(&self, ss: &[Stmt]) -> HashSet<String> {
+        let mut names = assigned(ss);
+        if calls(ss) {
+            names.extend(self.closure_assigned.iter().cloned());
+        }
+        names
+    }
+
+    /// The names a function body or a function value cannot take a null
+    /// check on from where it is written: it runs later, and each of these
+    /// may have been assigned by then.
+    fn late_writes(&self) -> HashSet<String> {
+        let mut names = self.closure_assigned.clone();
+        names.extend(self.top_assigned.iter().cloned());
+        for f in &self.fn_assigned {
+            names.extend(f.iter().cloned());
+        }
+        names
     }
 
     /// Facts a condition makes known: `x != null` narrows `x: T?` to `T`.
@@ -1207,9 +1401,41 @@ impl<'a> Ck<'a> {
     }
 
     fn stmts(&mut self, ss: &[Stmt]) {
-        for s in ss {
-            self.stmt(s);
+        let mut i = 0;
+        while i < ss.len() {
+            let arms = ss[i..].iter().take_while(|s| is_match_arm(s)).count();
+            if arms > 0 {
+                self.match_arms(&ss[i..i + arms]);
+                i += arms;
+            } else {
+                self.stmt(&ss[i]);
+                i += 1;
+            }
         }
+    }
+
+    /// The arms of one lowered `match`. One of them runs, so what is known
+    /// after the match is what every arm that reaches its end agrees on.
+    fn match_arms(&mut self, arms: &[Stmt]) {
+        let mut paths: Vec<Flow> = Vec::new();
+        for a in arms {
+            let before = self.flow();
+            self.arm = Some(false);
+            self.stmt(a);
+            let ended = self.arm.take().unwrap_or(false);
+            let after = self.flow();
+            if arm_is_guarded(a) {
+                // A guard that fails goes on to the next arm, with whatever
+                // the guard did.
+                self.join_flow(&[before, after.clone()]);
+            } else {
+                self.set_flow(&before);
+            }
+            if !ended {
+                paths.push(after);
+            }
+        }
+        self.join_flow(&paths);
     }
 
     fn unwrap_check<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, Option<Ty>)> {
@@ -1348,6 +1574,9 @@ impl<'a> Ck<'a> {
                 let given = self.unwrap_check(value).map(|(i, _)| i).unwrap_or(value);
                 self.copy_out(given, &ty);
                 self.define(name, ty, *mutable, annotated);
+                if *mutable && !annotated {
+                    self.seed(name, span.start);
+                }
                 if let (false, Some(v)) = (*mutable, folded) {
                     self.set_const(name, v);
                 }
@@ -1369,7 +1598,7 @@ impl<'a> Ck<'a> {
                     self.infer(e);
                 }
             }
-            Stmt::Snuff { value, .. } => {
+            Stmt::Snuff { value, span } => {
                 let ret = self
                     .ctx
                     .last()
@@ -1387,6 +1616,18 @@ impl<'a> Ck<'a> {
                         let hint =
                             format!("expected `{rt}` here, because of the result type of `{f}`");
                         self.expect(target, &t, &rt, "E1217", hint);
+                    }
+                } else if let Some((rt, f)) = ret {
+                    // A `snuff` with nothing after it gives `null`.
+                    if !matches!(rt, Ty::Any | Ty::Null | Ty::Opt(_) | Ty::Never) {
+                        self.err(
+                            "E1217",
+                            format!("`{f}` is declared `-> {rt}` and this `snuff` gives nothing"),
+                            *span,
+                            Some(format!(
+                                "write a `{rt}` after `snuff`, or `cough`; a function that may give nothing is declared `-> {rt}?`"
+                            )),
+                        );
                     }
                 }
             }
@@ -1422,42 +1663,106 @@ impl<'a> Ck<'a> {
                 otherwise,
                 ..
             } => {
+                // An arm of a lowered `match` is joined with the other arms,
+                // by `match_arms`.
+                let arm = self.arm.take().is_some();
+                // What each path that reaches the end of the `if` knows.
+                let mut paths: Vec<Flow> = Vec::new();
+                let mut all_ended = true;
                 let mut neg: Vec<(String, Ty)> = vec![];
                 for (cond, blk) in branches {
                     self.scopes.push(HashMap::new());
                     self.apply_facts(neg.clone());
                     self.infer(cond);
+                    let tested = self.flow();
                     let pos = self.facts(cond, true);
+                    // Read before the block, which may assign the name.
+                    let nf = self.facts(cond, false);
                     self.apply_facts(pos);
                     self.block(blk);
-                    let nf = self.facts(cond, false);
+                    let ended = ends(&blk.stmts) || Self::diverges(blk);
+                    if arm {
+                        self.scopes.pop();
+                        self.arm = Some(ended);
+                        // After `null => ...` with no guard, the arms that
+                        // follow see a value that is not null.
+                        if let ExprKind::Binary {
+                            op: BinOp::And,
+                            rhs,
+                            ..
+                        } = &cond.kind
+                        {
+                            if !arm_is_guarded(s) {
+                                let f = self.facts(rhs, false);
+                                self.apply_facts(f);
+                            }
+                        }
+                        return;
+                    }
+                    all_ended &= ended;
+                    if !ended {
+                        paths.push(self.flow());
+                    }
                     self.scopes.pop();
+                    self.set_flow(&tested);
                     neg.extend(nf);
                 }
                 if let Some(b) = otherwise {
                     self.scopes.push(HashMap::new());
                     self.apply_facts(neg.clone());
                     self.block(b);
+                    if !(ends(&b.stmts) || Self::diverges(b)) {
+                        paths.push(self.flow());
+                    }
                     self.scopes.pop();
-                } else if branches.len() == 1 && Self::diverges(&branches[0].1) {
-                    // `if x == null { snuff ... }`: x is not null from here on.
-                    self.apply_facts(neg);
+                    self.join_flow(&paths);
+                } else {
+                    // `if x == null { snuff ... }`: x is not null from
+                    // here on, because every branch left. `if x == null
+                    // { x = "d" }`: the branch that stays set it.
+                    let held: Vec<(String, Ty)> = neg
+                        .into_iter()
+                        .filter(|(n, t)| {
+                            all_ended
+                                || paths.iter().all(|p| {
+                                    p.iter()
+                                        .rev()
+                                        .find_map(|s| s.get(n))
+                                        .is_some_and(|(ty, _)| ty == t)
+                                })
+                        })
+                        .collect();
+                    paths.push(self.flow());
+                    self.join_flow(&paths);
+                    self.apply_facts(held);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                self.reset_narrowing(&assigned(&body.stmts));
+                // A turn starts after any earlier turn, and the loop ends
+                // after any number of them: what a turn may assign is not
+                // known at either point.
+                let writes = self.writes(&body.stmts);
+                self.reset_narrowing(&writes);
                 self.infer(cond);
                 let pos = self.facts(cond, true);
                 self.scopes.push(HashMap::new());
                 self.apply_facts(pos);
                 self.block(body);
                 self.scopes.pop();
+                self.reset_narrowing(&writes);
+                if !has_break(&body.stmts) {
+                    // `while x == null { ... }` ends only once x is not null.
+                    let neg = self.facts(cond, false);
+                    self.apply_facts(neg);
+                }
             }
             Stmt::For {
                 var, iter, body, ..
             } => {
-                self.reset_narrowing(&assigned(&body.stmts));
+                let writes = self.writes(&body.stmts);
+                self.reset_narrowing(&writes);
                 let it = self.infer(iter);
+                self.must_be_value(iter, &it, "it is looped over", iter.span);
                 let keyed = self.keyed_iter(iter, &strip_opt(&it));
                 let el = match strip_opt(&it) {
                     _ if keyed.is_some() => keyed.unwrap_or(Ty::Any),
@@ -1470,6 +1775,7 @@ impl<'a> Ck<'a> {
                 self.define(var, el, true, false);
                 self.block(body);
                 self.scopes.pop();
+                self.reset_narrowing(&writes);
             }
             Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::Try {
@@ -1479,6 +1785,8 @@ impl<'a> Ck<'a> {
                 finally,
                 ..
             } => {
+                let entry = self.flow();
+                let mut writes = self.writes(&body.stmts);
                 if let Some(c) = self.ctx.last_mut() {
                     c.try_depth += 1;
                 }
@@ -1487,14 +1795,29 @@ impl<'a> Ck<'a> {
                     c.try_depth -= 1;
                 }
                 if let Some(h) = handler {
+                    let mut paths: Vec<Flow> = Vec::new();
+                    if !(ends(&body.stmts) || Self::diverges(body)) {
+                        paths.push(self.flow());
+                    }
+                    // The handler starts wherever the body stopped: what the
+                    // body may have assigned by then is not known in it.
+                    self.set_flow(&entry);
+                    self.reset_narrowing(&writes);
                     self.scopes.push(HashMap::new());
                     if let Some(v) = catch_var {
                         self.define(v, Ty::Any, true, false);
                     }
                     self.block(h);
+                    if !(ends(&h.stmts) || Self::diverges(h)) {
+                        paths.push(self.flow());
+                    }
                     self.scopes.pop();
+                    self.join_flow(&paths);
+                    writes.extend(self.writes(&h.stmts));
                 }
                 if let Some(f) = finally {
+                    // `finally` runs however the body and the handler ended.
+                    self.reset_narrowing(&writes);
                     self.block(f);
                 }
             }
@@ -1536,6 +1859,14 @@ impl<'a> Ck<'a> {
             .get(&f.span.start)
             .cloned()
             .or_else(|| self.fns.get(&f.name).cloned());
+        // The body runs when the function is called, which may be after any
+        // assignment to a name it reads: a null check made where the function
+        // is written says nothing inside it, and nothing the body finds out
+        // is known where it is written.
+        let outside = self.flow();
+        let late = self.late_writes();
+        self.reset_narrowing(&late);
+        self.fn_assigned.push(assigned_deep(&f.body.stmts));
         self.scopes.push(HashMap::new());
         self.enter_bounds(sig.as_ref());
         for (i, pn) in f.params.iter().enumerate() {
@@ -1576,6 +1907,8 @@ impl<'a> Ck<'a> {
         self.ctx.pop();
         self.bounds.pop();
         self.scopes.pop();
+        self.fn_assigned.pop();
+        self.set_flow(&outside);
     }
 
     /// A function with a result that is not `T?` or `Null` has to `snuff`
@@ -1666,6 +1999,19 @@ impl<'a> Ck<'a> {
                 if op == AssignOp::Div {
                     self.check_divisor(&var.declared, value, "/");
                 }
+                if op != AssignOp::Set {
+                    // `x += 1` reads x first.
+                    if let Ty::Opt(inner) = &var.ty {
+                        self.err(
+                            "E1209",
+                            format!("`{n}` is `{inner}?` and may be null, but it is changed in place as a `{inner}`"),
+                            span,
+                            Some(format!(
+                                "check it first (`if {n} != null {{ ... }}`), or set it with `{n} = ...`"
+                            )),
+                        );
+                    }
+                }
                 let new = if op == AssignOp::Set {
                     vt.clone()
                 } else {
@@ -1699,9 +2045,13 @@ impl<'a> Ck<'a> {
                         });
                     }
                     // a value that is certainly not null narrows a `T?`
-                    let sure = op == AssignOp::Set
-                        && !matches!(vt, Ty::Opt(_) | Ty::Null | Ty::Any)
-                        && matches!(&d, Ty::Opt(i) if assignable(&vt, i));
+                    // (`x += 1` on an x that was not null leaves it so.)
+                    let sure = !matches!(vt, Ty::Opt(_) | Ty::Null | Ty::Any)
+                        && if op == AssignOp::Set {
+                            matches!(&d, Ty::Opt(i) if assignable(&vt, i))
+                        } else {
+                            !matches!(var.ty, Ty::Opt(_) | Ty::Null | Ty::Any)
+                        };
                     self.set_all(n, |v| {
                         v.ty = match (&v.declared, sure) {
                             (Ty::Opt(i), true) => (**i).clone(),
@@ -1710,6 +2060,27 @@ impl<'a> Ck<'a> {
                     });
                 } else {
                     let w = join(&var.declared, &new);
+                    if matches!(w, Ty::Any)
+                        && !matches!(var.declared, Ty::Any)
+                        && !matches!(new, Ty::Any)
+                        && self.strength == Some(Strength::Full)
+                    {
+                        // At full a name has one type, as a parameter does
+                        // (#22, L1): nothing becomes `Any` without it written.
+                        self.err(
+                            "E1201",
+                            format!("expected `{}`, found `{new}`", var.declared),
+                            value.span,
+                            Some(format!(
+                                "`{n}` has held a `{}` since it was declared; write the type it is to hold (`roll {n}: Any = ...` for any value)",
+                                var.declared
+                            )),
+                        );
+                        return;
+                    }
+                    if w != var.declared && var.decl != 0 {
+                        self.widened.insert(var.decl, w.clone());
+                    }
                     self.set_all(n, move |v| {
                         v.ty = w.clone();
                         v.declared = w.clone();
@@ -1722,8 +2093,21 @@ impl<'a> Ck<'a> {
                 if self.keyed_assign(object, index, value, op, span, &strip_opt(&ot), &vt) {
                     return;
                 }
-                self.infer(index);
-                self.must_narrow(object, &ot, "indexed", span);
+                let it = self.infer(index);
+                self.must_be_value(object, &ot, "it is indexed", span);
+                if let Ty::List(_) = strip_opt(&ot) {
+                    self.must_be_int(
+                        index,
+                        &it,
+                        "it indexes a list",
+                        "a list is indexed by an `Int`",
+                    );
+                }
+                if op != AssignOp::Set {
+                    if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
+                        self.must_be_value(object, &el, "an element is changed in place", span);
+                    }
+                }
                 if let Ty::ListView(_) = strip_opt(&ot) {
                     self.err(
                         "E1215",
@@ -1739,11 +2123,21 @@ impl<'a> Ck<'a> {
             }
             AssignTarget::Member { object, name, .. } => {
                 let ot = self.infer(object);
-                self.must_narrow(object, &ot, "written through", span);
+                self.must_be_value(object, &ot, "it is written through", span);
                 if let Ty::Record(..) = strip_opt(&ot) {
                     if let Some(ft) =
                         self.field_ty(&strip_opt(&ot), name, object, value.span, false)
                     {
+                        if op != AssignOp::Set {
+                            if let Ty::Opt(inner) = &ft {
+                                self.err(
+                                    "E1209",
+                                    format!("field `{name}` is `{inner}?` and may be null, but it is changed in place as a `{inner}`"),
+                                    span,
+                                    Some(format!("check it for null first, or set it with `.{name} = ...`")),
+                                );
+                            }
+                        }
                         let hint = format!(
                             "expected `{ft}` here, because of the declared type of field `{name}`"
                         );
@@ -1862,7 +2256,7 @@ impl<'a> Ck<'a> {
             ExprKind::Unary { op, expr } => {
                 let t = self.infer(expr);
                 if *op == UnOp::Neg {
-                    self.must_narrow(expr, &t, "negated", e.span);
+                    self.must_be_value(expr, &t, "it is negated", e.span);
                     // `-p` on a record: `Neg` (#38).
                     if let Some(r) = self.user_negation(e, expr, &t) {
                         return r;
@@ -1934,7 +2328,7 @@ impl<'a> Ck<'a> {
             } => {
                 let ot = self.infer(object);
                 if !*safe {
-                    self.must_narrow(object, &ot, "its field is read", e.span);
+                    self.must_be_value(object, &ot, "its field is read", e.span);
                 }
                 let inner = strip_opt(&ot);
                 let t = match &inner {
@@ -1953,8 +2347,8 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Index { object, index } => {
                 let ot = self.infer(object);
-                self.infer(index);
-                self.must_narrow(object, &ot, "indexed", e.span);
+                let it = self.infer(index);
+                self.must_be_value(object, &ot, "it is indexed", e.span);
                 // `m[k]` on a `Map<K, V>` (#38).
                 if let Some(t) = self.keyed_index(e, object, index, &strip_opt(&ot)) {
                     return t;
@@ -1962,6 +2356,14 @@ impl<'a> Ck<'a> {
                 // `x[k]` on a record: `Index` (#38).
                 if let Some(t) = self.user_index(e, object, index, &ot) {
                     return t;
+                }
+                if let Ty::List(_) | Ty::ListView(_) = strip_opt(&ot) {
+                    self.must_be_int(
+                        index,
+                        &it,
+                        "it indexes a list",
+                        "a list is indexed by an `Int`",
+                    );
                 }
                 match strip_opt(&ot) {
                     Ty::List(t) | Ty::ListView(t) | Ty::Map(t) => *t,
@@ -1971,6 +2373,11 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Lambda { params, body } => {
                 let declared = self.prog.lambdas.get(&e.span.start);
+                // A function value runs when it is called: a name it reads
+                // that is assigned anywhere may be null again by then.
+                let outside = self.flow();
+                let late = self.late_writes();
+                self.reset_narrowing(&late);
                 self.scopes.push(HashMap::new());
                 let mut ptys = vec![];
                 for (i, p) in params.iter().enumerate() {
@@ -2007,6 +2414,7 @@ impl<'a> Ck<'a> {
                     }
                 };
                 self.scopes.pop();
+                self.set_flow(&outside);
                 Ty::Fn(ptys, Box::new(ret))
             }
             ExprKind::Pipe { lhs, rhs } => {
@@ -2053,8 +2461,28 @@ impl<'a> Ck<'a> {
             return t;
         }
         match op {
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Ty::Bool,
-            BinOp::Range => Ty::List(Box::new(Ty::Int)),
+            BinOp::Eq | BinOp::Ne => Ty::Bool,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                // `null < 1` is an error when the program runs.
+                self.must_be_value(lhs, &l, "it is compared", lhs.span);
+                self.must_be_value(rhs, &r, "it is compared", rhs.span);
+                Ty::Bool
+            }
+            BinOp::Range => {
+                self.must_be_int(
+                    lhs,
+                    &l,
+                    "it starts a range",
+                    "a range runs between two numbers",
+                );
+                self.must_be_int(
+                    rhs,
+                    &r,
+                    "it ends a range",
+                    "a range runs between two numbers",
+                );
+                Ty::List(Box::new(Ty::Int))
+            }
             BinOp::Coalesce => match l {
                 Ty::Opt(inner) => join(&inner, &r),
                 Ty::Null => r,
@@ -2062,8 +2490,8 @@ impl<'a> Ck<'a> {
                 other => other,
             },
             _ => {
-                self.must_narrow(lhs, &l, "used in arithmetic", lhs.span);
-                self.must_narrow(rhs, &r, "used in arithmetic", rhs.span);
+                self.must_be_value(lhs, &l, "it is used in arithmetic", lhs.span);
+                self.must_be_value(rhs, &r, "it is used in arithmetic", rhs.span);
                 if matches!(op, BinOp::Div | BinOp::Rem) {
                     self.check_divisor(&l, rhs, op.symbol());
                 }
@@ -2072,13 +2500,28 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// A place that takes a whole number, an index or an end of a range: a
+    /// `T?` there may be null (E1209), and a text, a truth value or a list
+    /// is not a number (E1201). Each stops the program when it runs.
+    fn must_be_int(&mut self, e: &Expr, t: &Ty, what: &str, why: &str) {
+        match t {
+            Ty::Opt(_) => self.must_be_value(e, t, what, e.span),
+            Ty::Null | Ty::Bool | Ty::Text | Ty::Path | Ty::List(_) | Ty::Map(_) => self.err(
+                "E1201",
+                format!("expected `Int`, found `{t}`"),
+                e.span,
+                Some(why.to_string()),
+            ),
+            _ => {}
+        }
+    }
+
     /// A `T?` used as a `T` without a check that it is not null (E1209):
     /// `x != null` first, `x ?? d`, or `x?.f`.
-    fn must_narrow(&mut self, obj: &Expr, t: &Ty, what: &str, span: Span) {
+    /// What `x?.f` gives is a `T?` too: `x?.f.g` reads `.g` on a null when x
+    /// is null, so each step after a `?.` needs its own.
+    fn must_be_value(&mut self, obj: &Expr, t: &Ty, what: &str, span: Span) {
         let Ty::Opt(inner) = t else { return };
-        if in_safe_chain(obj) {
-            return;
-        }
         let name = match &obj.kind {
             ExprKind::Ident(n) => format!("`{n}`"),
             _ => "this value".to_string(),
@@ -2091,7 +2534,7 @@ impl<'a> Ck<'a> {
         };
         self.err(
             "E1209",
-            format!("{name} is `{inner}?` and may be null, but it is {what} as a `{inner}`"),
+            format!("{name} is `{inner}?` and may be null, but {what} as a `{inner}`"),
             span,
             Some(hint),
         );
@@ -2960,7 +3403,7 @@ impl<'a> Ck<'a> {
         }
         let rt = self.infer(receiver);
         if !safe {
-            self.must_narrow(receiver, &rt, &format!("`.{name}` is called on it"), span);
+            self.must_be_value(receiver, &rt, &format!("`.{name}` is called on it"), span);
         }
         let recv = strip_opt(&rt);
         // A `Map<K, V>` or a `Set<T>` (#38).
@@ -3051,6 +3494,30 @@ impl<'a> Ck<'a> {
             if candidates.is_empty() {
                 for a in args {
                     self.infer(a);
+                }
+                // A method a built-in type does not have stops the program
+                // when it runs (cig's E404), so it is said here. What cig has
+                // and this checker holds no signature for stays unchecked.
+                let none = match &recv {
+                    Ty::Int | Ty::Float | Ty::Bool | Ty::Sized(_) => true,
+                    Ty::Text | Ty::Path | Ty::List(_) | Ty::ListView(_) => {
+                        !stdlib::cig_has_method(&recv, name)
+                    }
+                    // `m.f()` may call a function the map holds under `f`.
+                    Ty::Map(v) => {
+                        !matches!(**v, Ty::Any | Ty::Fn(..)) && !stdlib::cig_has_method(&recv, name)
+                    }
+                    _ => false,
+                };
+                if none {
+                    self.err(
+                        "E1313",
+                        format!("`{recv}` has no method `{name}`"),
+                        span,
+                        Some(format!(
+                            "write a function that takes the `{recv}`, or an `interface` with `{name}` and an `impl` of it for `{recv}`"
+                        )),
+                    );
                 }
                 Ty::Any
             } else {
@@ -3271,16 +3738,6 @@ fn has_break(ss: &[Stmt]) -> bool {
     })
 }
 
-/// `x?.f` and `x?.f()` stop at a null, and so does what is chained on them.
-fn in_safe_chain(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Member { object, safe, .. } => *safe || in_safe_chain(object),
-        ExprKind::Method { receiver, safe, .. } => *safe || in_safe_chain(receiver),
-        ExprKind::Index { object, .. } => in_safe_chain(object),
-        _ => false,
-    }
-}
-
 fn needs_check(found: &Ty, want: &Ty) -> bool {
     crate::lower::ty::checks(want)
         && (matches!(found, Ty::Any) || (matches!(strip_opt(want), Ty::Sized(_)) && found != want))
@@ -3436,7 +3893,53 @@ fn arith(op: BinOp, l: &Ty, r: &Ty) -> Ty {
     }
 }
 
-/// Names assigned anywhere in these statements (to drop narrowing on loop entry).
+/// The type of each name that can be assigned, scope by scope: what it is
+/// known to be at one point, and what it was declared.
+type Flow = Vec<HashMap<String, (Ty, Ty)>>;
+
+/// Is this arm of a lowered `match` one with a guard? An arm without one
+/// sets its done flag first; a guarded one sets it inside the guard's `if`.
+fn arm_is_guarded(s: &Stmt) -> bool {
+    match s {
+        Stmt::If { branches, .. } => !branches[0].1.stmts.iter().any(|x| {
+            matches!(x, Stmt::Assign { target: AssignTarget::Var(n, _), .. }
+                if n.starts_with("__cg_d"))
+        }),
+        _ => false,
+    }
+}
+
+/// Every name assigned under `ss`, in the functions and function values
+/// written there too.
+fn assigned_deep(ss: &[Stmt]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    lint::walk_stmts(
+        ss,
+        &mut |s| {
+            if let Stmt::Assign {
+                target: AssignTarget::Var(n, _),
+                ..
+            } = s
+            {
+                out.insert(n.clone());
+            }
+        },
+        &mut |_| {},
+    );
+    out
+}
+
+/// Does anything under `ss` call a function or a method?
+fn calls(ss: &[Stmt]) -> bool {
+    let mut found = false;
+    lint::walk_stmts(ss, &mut |_| {}, &mut |e| {
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::Method { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// What a function assigns that is not its own parameter or local.
 fn free_assigned(f: &FnDecl) -> HashSet<String> {
     let mut names = assigned(&f.body.stmts);
@@ -3451,6 +3954,7 @@ fn free_assigned(f: &FnDecl) -> HashSet<String> {
     names
 }
 
+/// Names assigned anywhere in these statements (to drop narrowing on loop entry).
 fn assigned(ss: &[Stmt]) -> HashSet<String> {
     fn walk(ss: &[Stmt], out: &mut HashSet<String>) {
         for s in ss {
