@@ -1,0 +1,5 @@
+strength medium
+stick m = {into: 1}
+roll seen: List<Int> = []
+m.into into seen
+exhale seen, m.into

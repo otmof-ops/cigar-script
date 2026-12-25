@@ -1,0 +1,5 @@
+strength medium
+pull f(owned) {
+  snuff owned
+}
+exhale f(1)

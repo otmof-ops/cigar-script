@@ -1,0 +1,15 @@
+strength full
+stick xs = parallel(threads: 2) for n in 1..4 collect {
+  n * 2
+}
+exhale xs
+within parallel(2) {
+  exhale 1
+}
+pull take(owned xs: List<Int>, borrow ys: List<Int>) -> Int {
+  snuff xs.len() + ys.len()
+}
+exhale take([1], [2])
+roll seen: List<Int> = []
+3 into seen
+exhale seen

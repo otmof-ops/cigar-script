@@ -1,0 +1,5 @@
+strength full
+pull parallel(x) {
+  snuff x
+}
+exhale parallel(3)
