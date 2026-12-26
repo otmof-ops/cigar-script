@@ -165,7 +165,8 @@ impl Ck<'_> {
             "E1201",
             format!("a `{t}` is indexed by `{k}`"),
         );
-        self.call_shape("_cg_km_index", object, &[index], e.span.end);
+        let end = self.bare(e.span).1;
+        self.call_shape("_cg_km_index", object, &[index], end);
         Some((**v).clone())
     }
 
@@ -297,14 +298,12 @@ impl Ck<'_> {
             Ty::Set(_) => "_cg_set_show",
             _ => return,
         };
-        if self.interpolating == 0 {
-            self.resolutions.push(Resolution::Wrap {
-                start: v.span.start,
-                end: v.span.end,
-                pre: format!("{f}("),
-                post: ")".into(),
-            });
-        }
+        self.resolutions.push(Resolution::Wrap {
+            start: v.span.start,
+            end: v.span.end,
+            pre: format!("{f}("),
+            post: ")".into(),
+        });
     }
 
     /// `_cg_set_of(xs)` (`Set.of`) and `_cg_set_new()` (`Set.new`).

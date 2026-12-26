@@ -169,6 +169,39 @@ fn a_boundary_error_points_at_its_own_line() {
     assert!(stderr.contains(&at), "want {at} in\n{stderr}");
 }
 
+/// An expression inside a text that fails when it runs is shown where it was
+/// written, as one outside a text is: its line, its column, and as wide as it is.
+#[test]
+fn an_error_inside_a_text_is_shown_where_it_was_written() {
+    let head = "record P { xs: List<Int> }\n\npull at(p: P, i: Int) -> Int {\n  snuff p.xs[i]\n}\n\nstick p = P { xs: [1, 2, 3] }\nroll n = 2\nn += 5\n";
+    let ends = [
+        ("outside", "exhale p.xs[n]\n"),
+        ("inside", "exhale \"one ${p.xs[n]}\"\n"),
+        ("deep", "exhale \"é ${at(p, 0)} ${\"in ${p.xs[n]}\"}\"\n"),
+        (
+            "later",
+            "exhale \"${at(p, 1)}\"\nexhale \"${n} and ${ p.xs[n] } end\"\n",
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for strength in ["medium", "full"] {
+        for (name, end) in ends {
+            let src = format!("strength {strength}\n{head}{end}");
+            let case = dir.path().join(format!("{strength}-{name}.cigar"));
+            std::fs::write(&case, &src).unwrap();
+            let (code, _, stderr) = run(&case, dir.path());
+            let at = src.find("p.xs[n]").unwrap();
+            let line = src[..at].matches('\n').count() + 1;
+            let col = src[..at].lines().last().unwrap().chars().count() + 1;
+            let place = format!("{strength}-{name}.cigar:{line}:{col}\n");
+            let caret = format!("| {}{}\n", " ".repeat(col - 1), "^".repeat(7));
+            assert_eq!(code, 1, "{strength} {name}:\n{stderr}");
+            assert!(stderr.contains(&place), "want {place} in\n{stderr}");
+            assert!(stderr.contains(&caret), "want {caret} in\n{stderr}");
+        }
+    }
+}
+
 /// The one program in a run's own cache: what `cigar run` built for a case.
 fn built_in(state: &Path, case: &Path) -> PathBuf {
     std::fs::read_dir(state.join("cache/cigar/run"))

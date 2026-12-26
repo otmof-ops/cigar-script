@@ -1,0 +1,44 @@
+strength full
+
+# An expression inside `${...}` is an expression like any other: its methods,
+# operators, checks and copies are those it has outside.
+interface Named {
+  pull id(self) -> Int
+}
+
+record V derive(Eq) { x: Int }
+
+impl Named for V {
+  pull id(self) -> Int { snuff self.x }
+}
+
+impl Add for V {
+  pull add(self, other: V) -> V { snuff V { x: self.x + other.x } }
+}
+
+impl Neg for V {
+  pull neg(self) -> V { snuff V { x: 0 - self.x } }
+}
+
+enum Shape { circle(Int), dot }
+
+pull twice(n: Int) -> Int { snuff n * 2 }
+pull id_of<T: Named>(v: T) -> Int { snuff v.id() }
+pull area(s: Shape) -> Int {
+  match s {
+    circle(r) => { snuff r * r }
+    dot => { snuff 0 }
+  }
+}
+
+stick a = V { x: 3 }
+stick b = V { x: 4 }
+stick raw: Any = json.parse("{\"n\": 21}")
+stick word = "w"
+
+exhale "a method: ${a.id()}, of a bound: ${id_of(b)}"
+exhale "operators: ${(a + b).x} ${(-a).x} ${-a == V { x: -3 }} ${a == b}"
+exhale "an unproven value where a type is wanted: ${twice(raw.n)}"
+exhale "a record written here: ${V { x: 9 }.id()}, a variant: ${area(Shape.circle(5))}"
+exhale "a text in a text: ${"${word}: ${twice(a.id())}"}"
+exhale "é, and then ${twice(int("4"))} ${[a, b].map(pack(v: V) => v.id())}"

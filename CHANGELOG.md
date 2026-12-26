@@ -8,6 +8,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **An expression inside `${...}` is an expression like any other (#38).** cig
+  counted its place from its own start, so what the checker found there landed
+  nowhere in the file, and much was left out for it. With a cig that gives the
+  place in the file (otmof-ops/cig-script#407):
+  - a method of an interface called there (`"${v.id()}"`) checked clean and
+    stopped the program with E404. It is called;
+  - an operator a record gives (`"${a + b}"`) was refused with E1102. It works;
+  - a run-time error there is shown where it was written. A list read past its
+    end inside a text on line 13 was shown on line 1;
+  - a function called there with a value the checker cannot prove kept all its
+    checks, and a method on such a value there made the whole program keep every
+    check. The value is checked where it is given, as outside.
+- **Parentheses around an expression the types rewrite are only parentheses.**
+  `(v[1]).x` through `impl Index`, `(m[p])` of a `Map<K, V>`, `(P { x: 1 })`,
+  `(S.dot)` and `(-p).x` through `impl Neg` were refused as "a bug in cigar" or
+  with a syntax error in text nobody wrote.
+- **The random programs put any expression in parentheses, and any in a text,**
+  which is how both would have been found.
 - **The systems set (#49, R0).** `bench/systems/` holds the same sixteen programs
   in CigarScript (at `strength full`, every type written), Rust, C, C++ and Zig,
   one algorithm each, and a kit that builds every side, checks every output

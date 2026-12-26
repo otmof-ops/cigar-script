@@ -123,10 +123,6 @@ impl Ck<'_> {
                 return Some(Ty::Any);
             }
         };
-        if self.interpolating > 0 {
-            self.not_in_interpolation(symbol, l, span);
-            return Some(Ty::Any);
-        }
         self.expect(
             rhs,
             r,
@@ -181,12 +177,8 @@ impl Ck<'_> {
                 return Some(Ty::Any);
             }
         };
-        if self.interpolating > 0 {
-            self.not_in_interpolation("-", t, e.span);
-            return Some(Ty::Any);
-        }
         self.resolutions.push(Resolution::Rename {
-            start: e.span.start,
+            start: self.bare(e.span).0,
             end: x.span.start,
             text: format!("{f}("),
         });
@@ -224,10 +216,6 @@ impl Ck<'_> {
                 return Some(Ty::Any);
             }
         };
-        if self.interpolating > 0 {
-            self.not_in_interpolation("[...]", t, e.span);
-            return Some(Ty::Any);
-        }
         self.resolutions.push(Resolution::Wrap {
             start: object.span.start,
             end: object.span.end,
@@ -242,7 +230,7 @@ impl Ck<'_> {
         });
         self.resolutions.push(Resolution::Rename {
             start: index.span.end,
-            end: e.span.end,
+            end: self.bare(e.span).1,
             text: ")".into(),
         });
         // The index is tested there unless its shape alone proves it.
@@ -257,18 +245,5 @@ impl Ck<'_> {
             None,
         );
         Some(Ty::Any)
-    }
-
-    /// An operator that would be a method call, inside `${...}`: not there
-    /// yet, since the interpolation is read on its own.
-    fn not_in_interpolation(&mut self, symbol: &str, t: &Ty, span: Span) {
-        self.err(
-            "E1102",
-            format!(
-                "`{symbol}` on `{t}` inside `${{...}}` is not built yet (otmof-ops/cigar-script#38)"
-            ),
-            span,
-            Some("work it out in a `stick` first, and put the name in the text".into()),
-        );
     }
 }

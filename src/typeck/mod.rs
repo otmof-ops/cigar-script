@@ -20,7 +20,9 @@ use crate::features::Strength;
 use crate::types::{self, At, SizedInt, Ty};
 use cigscript::diagnostics::{Diagnostic, Kind};
 use cigscript::syntax::ast::*;
+use cigscript::syntax::lexer::tokenize;
 use cigscript::syntax::span::Span;
+use cigscript::syntax::token::TokenKind;
 use std::collections::{HashMap, HashSet};
 
 /// Check a lowered program. `original` maps a lowered byte offset to the original file's.
@@ -171,17 +173,19 @@ pub fn check_all_in(
     original: &dyn Fn(usize) -> usize,
     source: &str,
 ) -> Output {
-    check_all_strength(ast, prog, original, source, None)
+    check_all_strength(ast, prog, original, source, "", None)
 }
 
 /// `check_all_in` with the strength the file is being held to, so rules
 /// that vary between `.cig` and `.cigar` and across strengths (#22, D2: a
-/// `stick`'s immutability is deep at medium and above) can be applied.
+/// `stick`'s immutability is deep at medium and above) can be applied, and
+/// `text`, the lowered text `ast` was read from.
 pub fn check_all_strength(
     ast: &Program,
     prog: &types::Program,
     original: &dyn Fn(usize) -> usize,
     source: &str,
+    text: &str,
     strength: Option<Strength>,
 ) -> Output {
     let prog = normalize(prog);
@@ -200,7 +204,7 @@ pub fn check_all_strength(
     let (mut pass, mut rounds) = (0, 0);
     loop {
         let (mut out, widened, doubts, found) =
-            check_pass(ast, &prog, original, source, strength, &before);
+            check_pass(ast, &prog, original, source, text, strength, &before);
         let settled = widened.is_empty() && doubts.is_subset(&before.doubted);
         if settled && found != before.results && rounds < 4 {
             before.results = found;
@@ -364,6 +368,7 @@ fn check_pass(
     prog: &types::Program,
     original: &dyn Fn(usize) -> usize,
     source: &str,
+    text: &str,
     strength: Option<Strength>,
     before: &Before,
 ) -> (
@@ -374,6 +379,7 @@ fn check_pass(
 ) {
     let mut ck = Ck::new(prog, original);
     ck.source = source;
+    ck.text = text;
     ck.strength = strength;
     ck.seeds = before.seeds.clone();
     ck.doubted = before.doubted.clone();
@@ -1150,6 +1156,8 @@ struct Ck<'a> {
     resolutions: Vec<Resolution>,
     /// The file as written, when the caller gave it.
     source: &'a str,
+    /// The lowered text the tree was read from: spans are places in it.
+    text: &'a str,
     /// The strength this file is held to (None = unknown, apply the base
     /// rules). D2 (`stick` deeply immutable) applies at medium and above.
     strength: Option<Strength>,
@@ -1174,8 +1182,6 @@ struct Ck<'a> {
     /// How deep `impl` selection is in checking the bounds of generic
     /// `impl`s (an `impl<T: Show> Show for T` would ask itself forever).
     selecting: std::cell::Cell<usize>,
-    /// How many `${...}` enclose the expression being checked.
-    interpolating: usize,
     scopes: Vec<HashMap<String, Var>>,
     /// The blocks around, outermost first: what each brings by its own
     /// statements.
@@ -1312,6 +1318,7 @@ impl<'a> Ck<'a> {
             warnings: vec![],
             resolutions: vec![],
             source: "",
+            text: "",
             strength: None,
             layers: vec![],
             burn_depth: 0,
@@ -1322,7 +1329,6 @@ impl<'a> Ck<'a> {
             last_binds: HashMap::new(),
             bounds: Vec::new(),
             selecting: std::cell::Cell::new(0),
-            interpolating: 0,
             scopes: vec![],
             blocks: vec![],
             own_from: 0,
@@ -1952,7 +1958,7 @@ impl<'a> Ck<'a> {
     /// function that writes none) keeps that check only in a program that
     /// keeps every check, and in the audit as one that must not fail.
     fn check_any(&mut self, e: &Expr, found: &Ty, t: &Ty, what: &str) -> bool {
-        if self.interpolating > 0 || !self.proven_value(e, found, t) {
+        if !self.proven_value(e, found, t) {
             return self.check_at(e, t, what, false);
         }
         let Some(end) = self.stmt_end else {
@@ -2059,7 +2065,6 @@ impl<'a> Ck<'a> {
         let want = if safe { opt(for_ty) } else { for_ty };
         if !self.proven_value(receiver, rt, &want) {
             let checked = crate::lower::ty::checks(&want)
-                && self.interpolating == 0
                 && self.check_at(receiver, &want, &format!("{method}: self"), true);
             if !checked {
                 // No test can be written here, and the function has none
@@ -2080,9 +2085,9 @@ impl<'a> Ck<'a> {
                 continue;
             }
             let what = format!("{method}: {}", params[i].name);
-            if self.interpolating > 0 || !self.check_at(a, want, &what, true) {
-                // Inside a string no test can be written: the function
-                // keeps its guards.
+            if !self.check_at(a, want, &what, true) {
+                // No test can be written here: the function keeps its
+                // guards.
                 self.blocked.insert(func.to_string());
             }
         }
@@ -2095,10 +2100,9 @@ impl<'a> Ck<'a> {
 
     /// A function with guards is named here.
     fn fn_use(&mut self, name: &str, at: &Expr, unchecked: bool) {
-        if unchecked && (self.interpolating > 0 || self.unsure(name)) {
-            // Inside a string no edit can be made, and what is named here may
-            // be another thing's name when this runs: the function keeps its
-            // guards.
+        if unchecked && self.unsure(name) {
+            // What is named here may be another thing's name when this runs:
+            // the function keeps its guards.
             self.blocked.insert(name.to_string());
         }
         self.fn_uses
@@ -4579,13 +4583,11 @@ impl<'a> Ck<'a> {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
             ExprKind::Str(parts) => {
-                self.interpolating += 1;
                 for p in parts {
                     if let StrPiece::Expr(x) = p {
                         self.infer(x);
                     }
                 }
-                self.interpolating -= 1;
                 Ty::Text
             }
             ExprKind::Ident(n) => {
@@ -5297,14 +5299,14 @@ impl<'a> Ck<'a> {
                                 continue;
                             }
                             let what = format!("{}: {}", shown_name(name), s.params[i].name);
-                            if !later && self.interpolating == 0 && self.proven_value(a, at, want) {
+                            if !later && self.proven_value(a, at, want) {
                                 // An `Any` by its type, and proven.
                                 self.check_any(a, at, want, &what);
                                 continue;
                             }
-                            if self.interpolating > 0 || !self.check_at(a, want, &what, later) {
-                                // No check can be written here (inside a
-                                // string): the function keeps its guards.
+                            if !self.check_at(a, want, &what, later) {
+                                // No check can be written here: the function
+                                // keeps its guards.
                                 self.blocked.insert(name.clone());
                             }
                         }
@@ -5831,8 +5833,7 @@ impl<'a> Ck<'a> {
                 if crate::lower::ty::checks(&want)
                     && !needs_check(t, &want)
                     && !self.proven_value(v, t, &want)
-                    && (self.interpolating > 0
-                        || !self.check_at(v, &want, &format!("{}.{n}", rd.name), true))
+                    && !self.check_at(v, &want, &format!("{}.{n}", rd.name), true)
                 {
                     self.loose.insert((span.start, span.end));
                 }
@@ -5852,8 +5853,7 @@ impl<'a> Ck<'a> {
                     .iter()
                     .zip(&rd.fields)
                     .all(|((n, _, _), (f, _))| n == f)
-                && self.diags.len() == said
-                && self.interpolating == 0;
+                && self.diags.len() == said;
             if whole {
                 let open: Vec<(&Expr, Ty, String)> = vals
                     .iter()
@@ -5869,14 +5869,15 @@ impl<'a> Ck<'a> {
                     for (v, want, what) in open {
                         self.check_at(v, &want, &what, true);
                     }
+                    let (start, end) = self.bare(span);
                     self.elide.push(Resolution::Rename {
-                        start: span.start,
+                        start,
                         end: args[0].span.start + 1,
                         text: format!("{{__record: \"{}\", ", rd.name),
                     });
                     self.elide.push(Resolution::Rename {
-                        start: span.end - 1,
-                        end: span.end,
+                        start: end - 1,
+                        end,
                         text: String::new(),
                     });
                 }
@@ -5894,6 +5895,39 @@ impl<'a> Ck<'a> {
         )
     }
 
+    /// Where an expression itself starts and ends. The parser gives one in
+    /// parentheses a span that takes them in, and whoever holds it goes by
+    /// that. A rewrite of an expression's own first or last sign leaves them.
+    fn bare(&self, span: Span) -> (usize, usize) {
+        let whole = (span.start, span.end);
+        let own = self.text.get(span.start..span.end);
+        let Some(Ok(mut signs)) = own.filter(|t| t.starts_with('(')).map(tokenize) else {
+            return whole;
+        };
+        signs.retain(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
+        // For each sign that closes, the one that opened it.
+        let (mut open, mut opened) = (Vec::new(), vec![None; signs.len()]);
+        for (i, sign) in signs.iter().enumerate() {
+            match sign.kind {
+                TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => open.push(i),
+                TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => {
+                    opened[i] = open.pop();
+                }
+                _ => {}
+            }
+        }
+        let (mut first, mut last) = (0, signs.len().saturating_sub(1));
+        while first < last && signs[first].kind == TokenKind::LParen && opened[last] == Some(first)
+        {
+            first += 1;
+            last -= 1;
+        }
+        match (signs.get(first), signs.get(last)) {
+            (Some(a), Some(b)) => (span.start + a.span.start, span.start + b.span.end),
+            _ => whole,
+        }
+    }
+
     /// A variant made with every part proven or checked where it is given
     /// is the map its constructor makes, written out: the constructor checks
     /// each part again, and where checks are left out that check walks the
@@ -5904,21 +5938,22 @@ impl<'a> Ck<'a> {
         let lines =
             |ck: &Self, from: usize, to: usize| "\n".repeat(ck.gap(from, to).matches('\n').count());
         let head = format!("{{__enum: \"{en}\", __variant: \"{}\"", v.name);
+        let (start, end) = self.bare(span);
         let Some(first) = args.first() else {
             self.elide.push(Resolution::Rename {
-                start: span.start,
-                end: span.end,
-                text: format!("{head}}}{}", lines(self, span.start, span.end)),
+                start,
+                end,
+                text: format!("{head}}}{}", lines(self, start, end)),
             });
             return;
         };
         self.elide.push(Resolution::Rename {
-            start: span.start,
+            start,
             end: first.span.start,
             text: format!(
                 "{head}, {}: {}",
                 v.fields[0].0,
-                lines(self, span.start, first.span.start)
+                lines(self, start, first.span.start)
             ),
         });
         for (i, pair) in args.windows(2).enumerate() {
@@ -5932,8 +5967,8 @@ impl<'a> Ck<'a> {
         let last = args[args.len() - 1].span.end;
         self.elide.push(Resolution::Rename {
             start: last,
-            end: span.end,
-            text: format!("{}}}", lines(self, last, span.end)),
+            end,
+            text: format!("{}}}", lines(self, last, end)),
         });
     }
 
@@ -6000,8 +6035,7 @@ impl<'a> Ck<'a> {
                     } else if crate::lower::ty::checks(&want)
                         && !self.proven_value(&args[i], t, &want)
                     {
-                        whole &=
-                            self.interpolating == 0 && self.check_at(&args[i], &want, &what, true);
+                        whole &= self.check_at(&args[i], &want, &what, true);
                     }
                 }
                 if whole {
@@ -6014,7 +6048,7 @@ impl<'a> Ck<'a> {
                             .collect(),
                     );
                     self.whole.insert((span.start, span.end), made);
-                    if self.interpolating == 0 && self.diags.len() == said {
+                    if self.diags.len() == said {
                         self.variant_written_out(en, v, args, span);
                     }
                 }

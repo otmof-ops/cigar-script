@@ -161,7 +161,7 @@ impl Ck<'_> {
             e.kind,
             ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Index { .. }
         );
-        if copy && place && self.interpolating == 0 {
+        if copy && place {
             self.resolutions.push(Resolution::Wrap {
                 start: e.span.start,
                 end: e.span.end,

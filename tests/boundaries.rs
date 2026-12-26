@@ -878,18 +878,29 @@ fn what_is_not_proven_is_tested_where_a_method_is_called() {
         "{own}"
     );
     assert!(head_block(own, "last").contains("\"dot: self\""), "{own}");
-    // Inside a text no test can be written: the function keeps its guards.
-    let text = lowered(&format!(
+    // Inside a text it is no other: the test is written there too, and the
+    // function has none of its own.
+    let src = format!(
         "strength medium\n{SHAPE}\
          pull show(p: Pt, k) -> Text {{ snuff \"x ${{p.scaled(k).x}}\" }}\n\
-         exhale show(Pt {{ x: 1.0, y: 2.0 }}, 2)\n"
-    ));
+         exhale show(Pt {{ x: 1.0, y: 2.0 }}, \"two\")\n"
+    );
+    let text = lowered(&src);
     let own = own_of(&text);
+    let show = head_block(own, "show");
     assert!(
-        head(own, "_cg_impl_Shape_Pt_scaled").contains("\"scaled: k\""),
+        show.contains("_cg_impl_Shape_Pt_scaled(p, __cg_l1(k)).x")
+            && show.contains("\"scaled: k\""),
         "{own}"
     );
-    assert!(!own.contains("__cg_door__cg_impl_Shape_Pt_scaled"), "{own}");
+    let line = head(own, "__cg_door__cg_impl_Shape_Pt_scaled");
+    let (_, itself) = line
+        .split_once("; pull _cg_impl_Shape_Pt_scaled(")
+        .expect("a door before it");
+    assert!(!itself.contains("\"scaled: k\""), "{itself}");
+    let (code, _, err) = run(&src);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("scaled: k should be Float"), "{err}");
 }
 
 #[test]
