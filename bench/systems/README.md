@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-The same sixteen programs in CigarScript, Rust, C, C++ and Zig, one algorithm each, with a kit that builds every side, checks every output and measures every metric otmof-ops/cigar-script#49 names. `SPEC.md` says what is compared, why it is fair, and how every number is made. A run's paper is `docs/systems-speed.md`; there is none yet.
+The same sixteen programs in CigarScript, Rust, C, C++ and Zig, one algorithm each, with a kit that builds every side, checks every output and measures every metric otmof-ops/cigar-script#49 names. `SPEC.md` says what is compared, why it is fair, and how every number is made. The last run's paper is [Systems speed](../../docs/systems-speed.md).
 
 | file | what it is |
 |---|---|
@@ -43,7 +43,7 @@ A `cigcompile` built from a commit pins a cig that may not be released: name tha
 
 `all` is `tools build inputs expect check floor time count startup calls held tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
 
-The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest.
+The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest. Every round and every build records the machine's power profile too: a laptop in `power-saver` runs all of this and says nothing.
 
 ## Which number comes from which part
 

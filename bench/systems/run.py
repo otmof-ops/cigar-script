@@ -143,6 +143,12 @@ def read(path):
         return ""
 
 
+def power_profile():
+    """The machine's own power setting, or "" where Linux has none: it decides how fast a core runs, the
+    governor does not say it, and something may change it between two builds or two rounds."""
+    return read("/sys/firmware/acpi/platform_profile").strip()
+
+
 class Kit:
     def __init__(self, a):
         self.a = a
@@ -391,10 +397,12 @@ class Kit:
         if os.path.lexists(exe):
             os.remove(exe)
         command, env = self.build_command(program, side, src, exe)
+        profile = power_profile()
         reports, out, err, _ = self.start(command, env, memory=BUILD_MEMORY, seconds=BUILD_SECONDS,
                                           tag="build-%s-%s-%s" % (program, side, kind))
         ok = bool(reports) and reports[0]["status"] == 0 and os.path.exists(exe)
-        fields = {"program": program, "side": side, "kind": kind, "status": "ok" if ok else "failed"}
+        fields = {"program": program, "side": side, "kind": kind, "status": "ok" if ok else "failed",
+                  **({"profile": profile} if profile else {})}
         if reports:
             fields.update({k: reports[0][k] for k in ("wall_ns", "user_us", "sys_us", "peak_kb")})
         if not ok:
@@ -642,10 +650,7 @@ class Kit:
             order = list(pairs)
             rng.shuffle(order)
             load = read("/proc/loadavg").split()[0]
-            # The laptop's own setting, which decides how fast the core runs; the governor does not say it, and
-            # something may change it between two rounds.
-            profile = (read("/sys/firmware/acpi/platform_profile")
-                       if os.path.exists("/sys/firmware/acpi/platform_profile") else "").strip()
+            profile = power_profile()
             for program, side, size in order:
                 reports, out, err, _ = self.start(self.run_args(program, side, size), self.run_env(program, side),
                                                   cpu=self.a.cpu, tag="time")

@@ -27,9 +27,9 @@ project follows semantic versioning.
     times C's instructions in the geometric mean, where the set's very first
     run had 504, and 0.68 of the instructions of the same programs without
     their types, where it had 7.85. Each metric that is lost names its issue.
-  - The kit records the machine's power profile with every round, and says what
-    `hello` holds of its own apart from pages of its file (`held`): 0.9 MB of
-    14.0.
+  - The kit records the machine's power profile with every round and every
+    build, and says what `hello` holds of its own apart from pages of its file
+    (`held`): 0.9 MB of 14.0.
 
 - **The random programs make more, and a second kind says what must be
   refused (#22).** `tests/common/well_typed.rs` now also makes enums and

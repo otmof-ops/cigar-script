@@ -303,6 +303,13 @@ class Numbers:
                 profiles.append(r["profile"])
         if profiles:
             self.put("load.profile", ", ".join(profiles), ", ".join(profiles))
+        profiles = []
+        for r in self.rows:
+            if r["part"] == "build" and self.last[("build", r["program"], r["side"], r["kind"])] is r:
+                if r.get("profile") and r["profile"] not in profiles:
+                    profiles.append(r["profile"])
+        if profiles:
+            self.put("build.profile", ", ".join(profiles), ", ".join(profiles))
         if self.rows:
             self.put("date.first", self.rows[0]["at"], self.rows[0]["at"])
             self.put("date.last", self.rows[-1]["at"], self.rows[-1]["at"])
@@ -479,6 +486,7 @@ class Numbers:
                       ("load average during the rounds, lowest", "load.min"),
                       ("load average during the rounds, highest", "load.max"),
                       ("power profile during the rounds", "load.profile"),
+                      ("power profile during the builds", "build.profile"),
                       ("first row (UTC)", "date.first"), ("last row (UTC)", "date.last"),
                       ("launcher's floor: wall, us", "floor.wall"), ("launcher's floor: peak, kB", "floor.peak"),
                       ("launcher's floor: instructions", "floor.instructions")]

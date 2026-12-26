@@ -25,7 +25,7 @@ Every number below is made by a named part of `bench/systems/run.py` from the ro
 - **Two costs the first run found are gone from cig:** a removal from a map cost time in the size of the map, and a slice of a text read the whole text. `hashmap` and `k-nucleotide` run at the rule's size now ("What changed since the first run").
 - **Memory, start-up and size are the runtime's:** a CigarScript program is all of cig with the program after it.
 - **Build time is where it stands beside the others,** and two builds are the same bytes.
-- **The load average during the rounds was 0.6 to 1.2,** on 16 cores, and the laptop's power profile was performance in every round. Read the wall times with that in mind.
+- **The load average during the rounds was 0.6 to 1.2,** on 16 cores. The laptop's power profile was performance in the rounds and performance in the builds. Read the times with that in mind.
 
 ## Conditions
 
@@ -40,8 +40,9 @@ Every number below is made by a named part of `bench/systems/run.py` from the ro
 | load average during the rounds, lowest | 0.6 |
 | load average during the rounds, highest | 1.2 |
 | power profile during the rounds | performance |
+| power profile during the builds | performance |
 | first row (UTC) | 2026-12-26T04:00:48Z |
-| last row (UTC) | 2026-12-26T05:07:41Z |
+| last row (UTC) | 2026-12-26T05:24:14Z |
 | launcher's floor: wall, us | 94 |
 | launcher's floor: peak, kB | 128 |
 | launcher's floor: instructions | 155306 |
@@ -496,31 +497,31 @@ Wall time of the compiler for a clean build, milliseconds (the quicker of two). 
 
 | program | C | C++ | Rust | Zig | CigarScript | CigarScript, types off |
 |---|---:|---:|---:|---:|---:|---:|
-| `nbody` | 225.3 | 719.3 | 3186.5 | 16173.8 | 178.0 | 167.4 |
-| `spectral-norm` | 205.4 | 762.2 | 3186.0 | 16228.3 | 135.8 | 128.3 |
-| `fannkuch-redux` | 166.8 | 813.1 | 3183.1 | 16194.3 | 131.1 | 123.0 |
-| `mandelbrot` | 155.0 | 561.5 | 3135.0 | 16220.7 | 115.9 | 118.8 |
-| `binary-trees` | 304.6 | 1112.6 | 3135.9 | 16544.1 | 118.3 | 125.9 |
-| `fasta` | 195.3 | 821.8 | 3260.5 | 16082.5 | 127.3 | 118.6 |
-| `k-nucleotide` | 251.0 | 1156.6 | 3686.0 | 17283.1 | 127.2 | 113.1 |
-| `reverse-complement` | 160.7 | 743.2 | 3260.4 | 16435.1 | 130.5 | 121.3 |
-| `pidigits` | 340.6 | 1015.8 | 3296.6 | 16612.7 | 163.4 | 155.1 |
-| `regex-redux` | 278.5 | 975.3 | 3308.2 | 16661.6 | 144.5 | 135.6 |
-| `json` | 454.1 | 1668.0 | 3341.5 | 16936.2 | 76.0 | 84.4 |
-| `hashmap` | 70.3 | 308.5 | 1528.2 | 7638.6 | 67.4 | 68.8 |
-| `sort` | 46.9 | 318.4 | 1466.7 | 7751.3 | 116.8 | 105.6 |
-| `ray-tracer` | 312.3 | 815.5 | 3074.1 | 15949.8 | 172.7 | 150.0 |
-| `hello` | 112.7 | 538.3 | 3039.6 | 15896.1 | 107.9 | 105.1 |
-| `tail` | 163.4 | 801.9 | 3243.7 | 16530.1 | 117.7 | 110.5 |
-| **all sixteen** | 3442.9 | 13132.1 | 48332.0 | 245138.4 | 2030.7 | 1931.3 |
+| `nbody` | 80.7 | 282.9 | 1437.0 | 7494.4 | 75.9 | 70.8 |
+| `spectral-norm` | 73.7 | 309.1 | 1446.2 | 7687.2 | 60.9 | 59.7 |
+| `fannkuch-redux` | 63.0 | 321.4 | 1430.4 | 7678.2 | 59.0 | 55.2 |
+| `mandelbrot` | 51.1 | 226.8 | 1432.8 | 7399.3 | 54.0 | 52.1 |
+| `binary-trees` | 113.3 | 459.1 | 1406.5 | 7480.3 | 57.1 | 59.6 |
+| `fasta` | 65.2 | 321.7 | 1464.5 | 7371.9 | 55.6 | 48.5 |
+| `k-nucleotide` | 88.0 | 474.6 | 1651.3 | 8033.8 | 56.8 | 48.3 |
+| `reverse-complement` | 59.2 | 296.6 | 1476.7 | 7559.0 | 153.2 | 159.6 |
+| `pidigits` | 127.4 | 415.5 | 1487.7 | 7696.9 | 70.3 | 71.1 |
+| `regex-redux` | 97.5 | 396.2 | 1490.5 | 7782.8 | 62.6 | 62.6 |
+| `json` | 179.4 | 717.1 | 1533.9 | 7650.5 | 77.3 | 77.8 |
+| `hashmap` | 69.0 | 305.8 | 1539.0 | 7598.8 | 62.5 | 68.0 |
+| `sort` | 50.6 | 318.1 | 1466.6 | 7957.9 | 50.7 | 51.3 |
+| `ray-tracer` | 116.2 | 339.6 | 1437.7 | 7406.5 | 78.5 | 67.0 |
+| `hello` | 39.5 | 210.4 | 1372.5 | 7324.5 | 50.2 | 43.3 |
+| `tail` | 56.1 | 320.3 | 1460.1 | 7603.0 | 63.6 | 58.2 |
+| **all sixteen** | 1329.8 | 5715.2 | 23533.4 | 121725.2 | 1088.2 | 1053.0 |
 
 A clean build / a build after one line is added, for three programs:
 
 | program | C | C++ | Rust | Zig | CigarScript | CigarScript, types off |
 |---|---:|---:|---:|---:|---:|---:|
-| `hello` | 112.7 / 116.7 | 538.3 / 542.9 | 3039.6 / 3039.9 | 15896.1 / 16027.3 | 107.9 / 114.3 | 105.1 / 106.8 |
-| `nbody` | 225.3 / 230.0 | 719.3 / 709.3 | 3186.5 / 3185.9 | 16173.8 / 16313.3 | 178.0 / 169.7 | 167.4 / 170.6 |
-| `json` | 454.1 / 471.4 | 1668.0 / 1679.1 | 3341.5 / 3414.5 | 16936.2 / 10177.3 | 76.0 / 82.8 | 84.4 / 81.0 |
+| `hello` | 39.5 / 39.6 | 210.4 / 207.0 | 1372.5 / 1368.0 | 7324.5 / 7674.2 | 50.2 / 47.0 | 43.3 / 57.4 |
+| `nbody` | 80.7 / 79.1 | 282.9 / 281.9 | 1437.0 / 1442.9 | 7494.4 / 7602.7 | 75.9 / 84.5 | 70.8 / 80.7 |
+| `json` | 179.4 / 181.5 | 717.1 / 721.0 | 1533.9 / 1528.6 | 7650.5 / 7730.5 | 77.3 / 93.2 | 77.8 / 78.4 |
 
 CigarScript's build is short because cigcompile does not compile a runtime: it lowers the program, makes its machine code and appends both. The other side of that is the size table.
 

@@ -262,6 +262,10 @@ def compute(rows):
     seen = list(dict.fromkeys(r["profile"] for r in rows if r["part"] == "time" and r.get("profile")))
     if seen:
         k["load.profile"] = (", ".join(seen), ", ".join(seen))
+    counted = [r for r in rows if r.get("part") == "build" and last["build", r["program"], r["side"], r["kind"]] is r]
+    seen = list(dict.fromkeys(r["profile"] for r in counted if r.get("profile")))
+    if seen:
+        k["build.profile"] = (", ".join(seen), ", ".join(seen))
     if rows:
         k["date.first"] = (rows[0]["at"], rows[0]["at"])
         k["date.last"] = (rows[-1]["at"], rows[-1]["at"])
@@ -400,6 +404,7 @@ def tables(k, sizes, phase_sizes, earlier):
                  ("load average during the rounds, lowest", "load.min"),
                  ("load average during the rounds, highest", "load.max"),
                  ("power profile during the rounds", "load.profile"),
+                 ("power profile during the builds", "build.profile"),
                  ("first row (UTC)", "date.first"), ("last row (UTC)", "date.last"),
                  ("launcher's floor: wall, us", "floor.wall"), ("launcher's floor: peak, kB", "floor.peak"),
                  ("launcher's floor: instructions", "floor.instructions")]

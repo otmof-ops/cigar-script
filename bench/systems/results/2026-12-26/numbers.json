@@ -1,763 +1,767 @@
 {
  "build-total.c": {
-  "text": "3442.9",
-  "value": 3442.8541060000002
+  "text": "1329.8",
+  "value": 1329.823457
  },
  "build-total.c-native": {
-  "text": "3369.6",
-  "value": 3369.6336850000002
+  "text": "1384.9",
+  "value": 1384.900153
  },
  "build-total.cig-untyped": {
-  "text": "1931.3",
-  "value": 1931.264021
+  "text": "1053.0",
+  "value": 1053.03216
  },
  "build-total.cigar": {
-  "text": "2030.7",
-  "value": 2030.693269
+  "text": "1088.2",
+  "value": 1088.217241
  },
  "build-total.cpp": {
-  "text": "13132.1",
-  "value": 13132.103378
+  "text": "5715.2",
+  "value": 5715.188631
  },
  "build-total.cpp-native": {
-  "text": "12721.3",
-  "value": 12721.300027
+  "text": "5825.8",
+  "value": 5825.778365
  },
  "build-total.rust": {
-  "text": "48332.0",
-  "value": 48332.018483
+  "text": "23533.4",
+  "value": 23533.382942
  },
  "build-total.rust-native": {
-  "text": "48735.0",
-  "value": 48735.004011
+  "text": "23705.3",
+  "value": 23705.346467
  },
  "build-total.zig": {
-  "text": "245138.4",
-  "value": 245138.41060499998
+  "text": "121725.2",
+  "value": 121725.154649
  },
  "build-total.zig-native": {
-  "text": "286737.3",
-  "value": 286737.261465
+  "text": "142041.3",
+  "value": 142041.313734
  },
  "build.clean.binary-trees.c": {
-  "text": "304.6",
-  "value": 304.595866
+  "text": "113.3",
+  "value": 113.276514
  },
  "build.clean.binary-trees.c-native": {
-  "text": "307.0",
-  "value": 306.985034
+  "text": "114.7",
+  "value": 114.696703
  },
  "build.clean.binary-trees.cig-untyped": {
-  "text": "125.9",
-  "value": 125.876788
+  "text": "59.6",
+  "value": 59.599194
  },
  "build.clean.binary-trees.cigar": {
-  "text": "118.3",
-  "value": 118.257724
+  "text": "57.1",
+  "value": 57.076446
  },
  "build.clean.binary-trees.cpp": {
-  "text": "1112.6",
-  "value": 1112.628363
+  "text": "459.1",
+  "value": 459.062711
  },
  "build.clean.binary-trees.cpp-native": {
-  "text": "1120.3",
-  "value": 1120.273197
+  "text": "468.1",
+  "value": 468.12029
  },
  "build.clean.binary-trees.rust": {
-  "text": "3135.9",
-  "value": 3135.946318
+  "text": "1406.5",
+  "value": 1406.471935
  },
  "build.clean.binary-trees.rust-native": {
-  "text": "3169.0",
-  "value": 3168.99951
+  "text": "1427.3",
+  "value": 1427.261387
  },
  "build.clean.binary-trees.zig": {
-  "text": "16544.1",
-  "value": 16544.142592
+  "text": "7480.3",
+  "value": 7480.299932
  },
  "build.clean.binary-trees.zig-native": {
-  "text": "18987.3",
-  "value": 18987.286832
+  "text": "8693.7",
+  "value": 8693.728375
  },
  "build.clean.fannkuch-redux.c": {
-  "text": "166.8",
-  "value": 166.78103
+  "text": "63.0",
+  "value": 63.030936
  },
  "build.clean.fannkuch-redux.c-native": {
-  "text": "190.8",
-  "value": 190.770183
+  "text": "66.0",
+  "value": 66.025482
  },
  "build.clean.fannkuch-redux.cig-untyped": {
-  "text": "123.0",
-  "value": 123.004829
+  "text": "55.2",
+  "value": 55.18141
  },
  "build.clean.fannkuch-redux.cigar": {
-  "text": "131.1",
-  "value": 131.122517
+  "text": "59.0",
+  "value": 58.960347
  },
  "build.clean.fannkuch-redux.cpp": {
-  "text": "813.1",
-  "value": 813.111078
+  "text": "321.4",
+  "value": 321.367625
  },
  "build.clean.fannkuch-redux.cpp-native": {
-  "text": "847.6",
-  "value": 847.609015
+  "text": "332.9",
+  "value": 332.934219
  },
  "build.clean.fannkuch-redux.rust": {
-  "text": "3183.1",
-  "value": 3183.074967
+  "text": "1430.4",
+  "value": 1430.361984
  },
  "build.clean.fannkuch-redux.rust-native": {
-  "text": "3196.3",
-  "value": 3196.30985
+  "text": "1448.9",
+  "value": 1448.906287
  },
  "build.clean.fannkuch-redux.zig": {
-  "text": "16194.3",
-  "value": 16194.271938
+  "text": "7678.2",
+  "value": 7678.221837
  },
  "build.clean.fannkuch-redux.zig-native": {
-  "text": "19100.0",
-  "value": 19100.045597
+  "text": "8735.2",
+  "value": 8735.176552
  },
  "build.clean.fasta.c": {
-  "text": "195.3",
-  "value": 195.326393
+  "text": "65.2",
+  "value": 65.164824
  },
  "build.clean.fasta.c-native": {
-  "text": "197.3",
-  "value": 197.271373
+  "text": "69.6",
+  "value": 69.600349
  },
  "build.clean.fasta.cig-untyped": {
-  "text": "118.6",
-  "value": 118.58881
+  "text": "48.5",
+  "value": 48.493574
  },
  "build.clean.fasta.cigar": {
-  "text": "127.3",
-  "value": 127.335202
+  "text": "55.6",
+  "value": 55.636268
  },
  "build.clean.fasta.cpp": {
-  "text": "821.8",
-  "value": 821.842173
+  "text": "321.7",
+  "value": 321.731165
  },
  "build.clean.fasta.cpp-native": {
-  "text": "844.6",
-  "value": 844.560918
+  "text": "338.8",
+  "value": 338.783322
  },
  "build.clean.fasta.rust": {
-  "text": "3260.5",
-  "value": 3260.515051
+  "text": "1464.5",
+  "value": 1464.516658
  },
  "build.clean.fasta.rust-native": {
-  "text": "3276.7",
-  "value": 3276.688109
+  "text": "1470.2",
+  "value": 1470.198494
  },
  "build.clean.fasta.zig": {
-  "text": "16082.5",
-  "value": 16082.535894
+  "text": "7371.9",
+  "value": 7371.879509
  },
  "build.clean.fasta.zig-native": {
-  "text": "18849.4",
-  "value": 18849.372506
+  "text": "8804.2",
+  "value": 8804.221549
  },
  "build.clean.hashmap.c": {
-  "text": "70.3",
-  "value": 70.261435
+  "text": "69.0",
+  "value": 68.995149
  },
  "build.clean.hashmap.c-native": {
-  "text": "74.8",
-  "value": 74.752551
+  "text": "73.7",
+  "value": 73.675811
  },
  "build.clean.hashmap.cig-untyped": {
-  "text": "68.8",
-  "value": 68.766751
+  "text": "68.0",
+  "value": 67.953048
  },
  "build.clean.hashmap.cigar": {
-  "text": "67.4",
-  "value": 67.44125
+  "text": "62.5",
+  "value": 62.488516
  },
  "build.clean.hashmap.cpp": {
-  "text": "308.5",
-  "value": 308.488979
+  "text": "305.8",
+  "value": 305.751871
  },
  "build.clean.hashmap.cpp-native": {
-  "text": "307.7",
-  "value": 307.654763
+  "text": "307.0",
+  "value": 306.952333
  },
  "build.clean.hashmap.rust": {
-  "text": "1528.2",
-  "value": 1528.168914
+  "text": "1539.0",
+  "value": 1539.027458
  },
  "build.clean.hashmap.rust-native": {
-  "text": "1550.0",
-  "value": 1550.033852
+  "text": "1553.5",
+  "value": 1553.525649
  },
  "build.clean.hashmap.zig": {
-  "text": "7638.6",
-  "value": 7638.590539
+  "text": "7598.8",
+  "value": 7598.83217
  },
  "build.clean.hashmap.zig-native": {
-  "text": "8813.1",
-  "value": 8813.07755
+  "text": "9161.7",
+  "value": 9161.664786
  },
  "build.clean.hello.c": {
-  "text": "112.7",
-  "value": 112.697786
+  "text": "39.5",
+  "value": 39.531442
  },
  "build.clean.hello.c-native": {
-  "text": "118.7",
-  "value": 118.680913
+  "text": "42.5",
+  "value": 42.473444
  },
  "build.clean.hello.cig-untyped": {
-  "text": "105.1",
-  "value": 105.090456
+  "text": "43.3",
+  "value": 43.257898
  },
  "build.clean.hello.cigar": {
-  "text": "107.9",
-  "value": 107.919759
+  "text": "50.2",
+  "value": 50.244207
  },
  "build.clean.hello.cpp": {
-  "text": "538.3",
-  "value": 538.301112
+  "text": "210.4",
+  "value": 210.390755
  },
  "build.clean.hello.cpp-native": {
-  "text": "545.4",
-  "value": 545.373079
+  "text": "211.1",
+  "value": 211.061252
  },
  "build.clean.hello.rust": {
-  "text": "3039.6",
-  "value": 3039.608213
+  "text": "1372.5",
+  "value": 1372.537825
  },
  "build.clean.hello.rust-native": {
-  "text": "3039.3",
-  "value": 3039.268834
+  "text": "1390.8",
+  "value": 1390.780183
  },
  "build.clean.hello.zig": {
-  "text": "15896.1",
-  "value": 15896.098423
+  "text": "7324.5",
+  "value": 7324.477407
  },
  "build.clean.hello.zig-native": {
-  "text": "18819.8",
-  "value": 18819.77262
+  "text": "8668.1",
+  "value": 8668.090193
  },
  "build.clean.json-lib.cigar": {
-  "text": "106.3",
-  "value": 106.27264
+  "text": "151.2",
+  "value": 151.155697
  },
  "build.clean.json.c": {
-  "text": "454.1",
-  "value": 454.113692
+  "text": "179.4",
+  "value": 179.404113
  },
  "build.clean.json.c-native": {
-  "text": "187.4",
-  "value": 187.352628
+  "text": "186.6",
+  "value": 186.611836
  },
  "build.clean.json.cig-untyped": {
-  "text": "84.4",
-  "value": 84.383761
+  "text": "77.8",
+  "value": 77.790513
  },
  "build.clean.json.cigar": {
-  "text": "76.0",
-  "value": 75.961378
+  "text": "77.3",
+  "value": 77.349513
  },
  "build.clean.json.cpp": {
-  "text": "1668.0",
-  "value": 1668.032516
+  "text": "717.1",
+  "value": 717.050035
  },
  "build.clean.json.cpp-native": {
-  "text": "720.3",
-  "value": 720.346467
+  "text": "755.9",
+  "value": 755.897146
  },
  "build.clean.json.rust": {
-  "text": "3341.5",
-  "value": 3341.490974
+  "text": "1533.9",
+  "value": 1533.928981
  },
  "build.clean.json.rust-native": {
-  "text": "1535.8",
-  "value": 1535.793702
+  "text": "1536.4",
+  "value": 1536.430081
  },
  "build.clean.json.zig": {
-  "text": "16936.2",
-  "value": 16936.161509
+  "text": "7650.5",
+  "value": 7650.472865
  },
  "build.clean.json.zig-native": {
-  "text": "9103.4",
-  "value": 9103.416399
+  "text": "9095.2",
+  "value": 9095.15032
  },
  "build.clean.k-nucleotide.c": {
-  "text": "251.0",
-  "value": 250.999321
+  "text": "88.0",
+  "value": 87.967448
  },
  "build.clean.k-nucleotide.c-native": {
-  "text": "251.9",
-  "value": 251.856022
+  "text": "89.7",
+  "value": 89.737431
  },
  "build.clean.k-nucleotide.cig-untyped": {
-  "text": "113.1",
-  "value": 113.057992
+  "text": "48.3",
+  "value": 48.277342
  },
  "build.clean.k-nucleotide.cigar": {
-  "text": "127.2",
-  "value": 127.209664
+  "text": "56.8",
+  "value": 56.835421
  },
  "build.clean.k-nucleotide.cpp": {
-  "text": "1156.6",
-  "value": 1156.581058
+  "text": "474.6",
+  "value": 474.580953
  },
  "build.clean.k-nucleotide.cpp-native": {
-  "text": "1158.2",
-  "value": 1158.247829
+  "text": "482.2",
+  "value": 482.209408
  },
  "build.clean.k-nucleotide.rust": {
-  "text": "3686.0",
-  "value": 3685.980035
+  "text": "1651.3",
+  "value": 1651.310898
  },
  "build.clean.k-nucleotide.rust-native": {
-  "text": "3722.3",
-  "value": 3722.310839
+  "text": "1668.9",
+  "value": 1668.857733
  },
  "build.clean.k-nucleotide.zig": {
-  "text": "17283.1",
-  "value": 17283.139348
+  "text": "8033.8",
+  "value": 8033.819546
  },
  "build.clean.k-nucleotide.zig-native": {
-  "text": "20162.1",
-  "value": 20162.068729
+  "text": "9250.2",
+  "value": 9250.171631
  },
  "build.clean.mandelbrot.c": {
-  "text": "155.0",
-  "value": 154.991936
+  "text": "51.1",
+  "value": 51.0991
  },
  "build.clean.mandelbrot.c-native": {
-  "text": "163.7",
-  "value": 163.705689
+  "text": "55.4",
+  "value": 55.389336
  },
  "build.clean.mandelbrot.cig-untyped": {
-  "text": "118.8",
-  "value": 118.785011
+  "text": "52.1",
+  "value": 52.08619
  },
  "build.clean.mandelbrot.cigar": {
-  "text": "115.9",
-  "value": 115.876213
+  "text": "54.0",
+  "value": 53.97749
  },
  "build.clean.mandelbrot.cpp": {
-  "text": "561.5",
-  "value": 561.523642
+  "text": "226.8",
+  "value": 226.839324
  },
  "build.clean.mandelbrot.cpp-native": {
-  "text": "564.9",
-  "value": 564.861869
+  "text": "225.8",
+  "value": 225.816169
  },
  "build.clean.mandelbrot.rust": {
-  "text": "3135.0",
-  "value": 3134.956374
+  "text": "1432.8",
+  "value": 1432.791309
  },
  "build.clean.mandelbrot.rust-native": {
-  "text": "3164.1",
-  "value": 3164.066417
+  "text": "1421.3",
+  "value": 1421.26058
  },
  "build.clean.mandelbrot.zig": {
-  "text": "16220.7",
-  "value": 16220.719178
+  "text": "7399.3",
+  "value": 7399.298139
  },
  "build.clean.mandelbrot.zig-native": {
-  "text": "18938.6",
-  "value": 18938.598851
+  "text": "8700.2",
+  "value": 8700.201241
  },
  "build.clean.nbody.c": {
-  "text": "225.3",
-  "value": 225.273888
+  "text": "80.7",
+  "value": 80.734962
  },
  "build.clean.nbody.c-native": {
-  "text": "223.5",
-  "value": 223.516944
+  "text": "82.4",
+  "value": 82.4047
  },
  "build.clean.nbody.cig-untyped": {
-  "text": "167.4",
-  "value": 167.38461
+  "text": "70.8",
+  "value": 70.840935
  },
  "build.clean.nbody.cigar": {
-  "text": "178.0",
-  "value": 178.04531
+  "text": "75.9",
+  "value": 75.85924
  },
  "build.clean.nbody.cpp": {
-  "text": "719.3",
-  "value": 719.312859
+  "text": "282.9",
+  "value": 282.912344
  },
  "build.clean.nbody.cpp-native": {
-  "text": "732.1",
-  "value": 732.117957
+  "text": "284.7",
+  "value": 284.700007
  },
  "build.clean.nbody.rust": {
-  "text": "3186.5",
-  "value": 3186.498318
+  "text": "1437.0",
+  "value": 1437.023278
  },
  "build.clean.nbody.rust-native": {
-  "text": "3211.2",
-  "value": 3211.188888
+  "text": "1456.5",
+  "value": 1456.502153
  },
  "build.clean.nbody.zig": {
-  "text": "16173.8",
-  "value": 16173.753889
+  "text": "7494.4",
+  "value": 7494.381594
  },
  "build.clean.nbody.zig-native": {
-  "text": "19105.5",
-  "value": 19105.484094
+  "text": "8712.6",
+  "value": 8712.57717
  },
  "build.clean.pidigits.c": {
-  "text": "340.6",
-  "value": 340.600958
+  "text": "127.4",
+  "value": 127.435484
  },
  "build.clean.pidigits.c-native": {
-  "text": "358.2",
-  "value": 358.221353
+  "text": "132.1",
+  "value": 132.062542
  },
  "build.clean.pidigits.cig-untyped": {
-  "text": "155.1",
-  "value": 155.130143
+  "text": "71.1",
+  "value": 71.136819
  },
  "build.clean.pidigits.cigar": {
-  "text": "163.4",
-  "value": 163.392241
+  "text": "70.3",
+  "value": 70.308471
  },
  "build.clean.pidigits.cpp": {
-  "text": "1015.8",
-  "value": 1015.797892
+  "text": "415.5",
+  "value": 415.490349
  },
  "build.clean.pidigits.cpp-native": {
-  "text": "1019.3",
-  "value": 1019.343505
+  "text": "424.0",
+  "value": 423.968366
  },
  "build.clean.pidigits.rust": {
-  "text": "3296.6",
-  "value": 3296.566969
+  "text": "1487.7",
+  "value": 1487.704348
  },
  "build.clean.pidigits.rust-native": {
-  "text": "3349.5",
-  "value": 3349.476037
+  "text": "1507.5",
+  "value": 1507.512497
  },
  "build.clean.pidigits.zig": {
-  "text": "16612.7",
-  "value": 16612.695351
+  "text": "7696.9",
+  "value": 7696.948297
  },
  "build.clean.pidigits.zig-native": {
-  "text": "19130.5",
-  "value": 19130.503138
+  "text": "8925.1",
+  "value": 8925.084378
  },
  "build.clean.ray-tracer.c": {
-  "text": "312.3",
-  "value": 312.298536
+  "text": "116.2",
+  "value": 116.180074
  },
  "build.clean.ray-tracer.c-native": {
-  "text": "304.6",
-  "value": 304.55941
+  "text": "116.6",
+  "value": 116.597098
  },
  "build.clean.ray-tracer.cig-untyped": {
-  "text": "150.0",
-  "value": 149.999001
+  "text": "67.0",
+  "value": 66.961739
  },
  "build.clean.ray-tracer.cigar": {
-  "text": "172.7",
-  "value": 172.725008
+  "text": "78.5",
+  "value": 78.453929
  },
  "build.clean.ray-tracer.cpp": {
-  "text": "815.5",
-  "value": 815.464551
+  "text": "339.6",
+  "value": 339.602509
  },
  "build.clean.ray-tracer.cpp-native": {
-  "text": "824.2",
-  "value": 824.224302
+  "text": "339.3",
+  "value": 339.317838
  },
  "build.clean.ray-tracer.rust": {
-  "text": "3074.1",
-  "value": 3074.116106
+  "text": "1437.7",
+  "value": 1437.660693
  },
  "build.clean.ray-tracer.rust-native": {
-  "text": "3152.7",
-  "value": 3152.699651
+  "text": "1435.9",
+  "value": 1435.860352
  },
  "build.clean.ray-tracer.zig": {
-  "text": "15949.8",
-  "value": 15949.832465
+  "text": "7406.5",
+  "value": 7406.547084
  },
  "build.clean.ray-tracer.zig-native": {
-  "text": "18774.0",
-  "value": 18773.992425
+  "text": "8748.2",
+  "value": 8748.241752
  },
  "build.clean.regex-redux-lib.cigar": {
-  "text": "122.4",
-  "value": 122.409847
+  "text": "148.3",
+  "value": 148.321527
  },
  "build.clean.regex-redux.c": {
-  "text": "278.5",
-  "value": 278.532287
+  "text": "97.5",
+  "value": 97.4633
  },
  "build.clean.regex-redux.c-native": {
-  "text": "275.4",
-  "value": 275.424391
+  "text": "99.1",
+  "value": 99.087315
  },
  "build.clean.regex-redux.cig-untyped": {
-  "text": "135.6",
-  "value": 135.566035
+  "text": "62.6",
+  "value": 62.61803
  },
  "build.clean.regex-redux.cigar": {
-  "text": "144.5",
-  "value": 144.539283
+  "text": "62.6",
+  "value": 62.641141
  },
  "build.clean.regex-redux.cpp": {
-  "text": "975.3",
-  "value": 975.292697
+  "text": "396.2",
+  "value": 396.205955
  },
  "build.clean.regex-redux.cpp-native": {
-  "text": "977.0",
-  "value": 977.000815
+  "text": "408.1",
+  "value": 408.114893
  },
  "build.clean.regex-redux.rust": {
-  "text": "3308.2",
-  "value": 3308.162223
+  "text": "1490.5",
+  "value": 1490.496132
  },
  "build.clean.regex-redux.rust-native": {
-  "text": "3326.6",
-  "value": 3326.622072
+  "text": "1498.4",
+  "value": 1498.394286
  },
  "build.clean.regex-redux.zig": {
-  "text": "16661.6",
-  "value": 16661.61225
+  "text": "7782.8",
+  "value": 7782.782055
  },
  "build.clean.regex-redux.zig-native": {
-  "text": "19505.8",
-  "value": 19505.833681
+  "text": "8829.7",
+  "value": 8829.658766
  },
  "build.clean.reverse-complement.c": {
-  "text": "160.7",
-  "value": 160.695011
+  "text": "59.2",
+  "value": 59.160795
  },
  "build.clean.reverse-complement.c-native": {
-  "text": "181.2",
-  "value": 181.241307
+  "text": "63.7",
+  "value": 63.667849
  },
  "build.clean.reverse-complement.cig-untyped": {
-  "text": "121.3",
-  "value": 121.256512
+  "text": "159.6",
+  "value": 159.633755
  },
  "build.clean.reverse-complement.cigar": {
-  "text": "130.5",
-  "value": 130.522882
+  "text": "153.2",
+  "value": 153.181237
  },
  "build.clean.reverse-complement.cpp": {
-  "text": "743.2",
-  "value": 743.198969
+  "text": "296.6",
+  "value": 296.635337
  },
  "build.clean.reverse-complement.cpp-native": {
-  "text": "738.4",
-  "value": 738.440644
+  "text": "297.9",
+  "value": 297.898702
  },
  "build.clean.reverse-complement.rust": {
-  "text": "3260.4",
-  "value": 3260.44959
+  "text": "1476.7",
+  "value": 1476.650157
  },
  "build.clean.reverse-complement.rust-native": {
-  "text": "3299.8",
-  "value": 3299.764558
+  "text": "1480.4",
+  "value": 1480.424896
  },
  "build.clean.reverse-complement.zig": {
-  "text": "16435.1",
-  "value": 16435.101417
+  "text": "7559.0",
+  "value": 7558.986188
  },
  "build.clean.reverse-complement.zig-native": {
-  "text": "19220.8",
-  "value": 19220.752013
+  "text": "8787.7",
+  "value": 8787.728057
  },
  "build.clean.sort.c": {
-  "text": "46.9",
-  "value": 46.864732
+  "text": "50.6",
+  "value": 50.596056
  },
  "build.clean.sort.c-native": {
-  "text": "143.9",
-  "value": 143.945418
+  "text": "53.6",
+  "value": 53.613102
  },
  "build.clean.sort.cig-untyped": {
-  "text": "105.6",
-  "value": 105.585529
+  "text": "51.3",
+  "value": 51.329772
  },
  "build.clean.sort.cigar": {
-  "text": "116.8",
-  "value": 116.803525
+  "text": "50.7",
+  "value": 50.663028
  },
  "build.clean.sort.cpp": {
-  "text": "318.4",
-  "value": 318.420017
+  "text": "318.1",
+  "value": 318.138286
  },
  "build.clean.sort.cpp-native": {
-  "text": "796.7",
-  "value": 796.664343
+  "text": "318.1",
+  "value": 318.115217
  },
  "build.clean.sort.rust": {
-  "text": "1466.7",
-  "value": 1466.70823
+  "text": "1466.6",
+  "value": 1466.628463
  },
  "build.clean.sort.rust-native": {
-  "text": "3273.8",
-  "value": 3273.830502
+  "text": "1480.2",
+  "value": 1480.178144
  },
  "build.clean.sort.zig": {
-  "text": "7751.3",
-  "value": 7751.339852
+  "text": "7957.9",
+  "value": 7957.933543
  },
  "build.clean.sort.zig-native": {
-  "text": "19601.1",
-  "value": 19601.11955
+  "text": "9139.3",
+  "value": 9139.347985
  },
  "build.clean.spectral-norm.c": {
-  "text": "205.4",
-  "value": 205.376217
+  "text": "73.7",
+  "value": 73.6725
  },
  "build.clean.spectral-norm.c-native": {
-  "text": "228.9",
-  "value": 228.914989
+  "text": "81.9",
+  "value": 81.906983
  },
  "build.clean.spectral-norm.cig-untyped": {
-  "text": "128.3",
-  "value": 128.323813
+  "text": "59.7",
+  "value": 59.697266
  },
  "build.clean.spectral-norm.cigar": {
-  "text": "135.8",
-  "value": 135.805442
+  "text": "60.9",
+  "value": 60.949786
  },
  "build.clean.spectral-norm.cpp": {
-  "text": "762.2",
-  "value": 762.244145
+  "text": "309.1",
+  "value": 309.131585
  },
  "build.clean.spectral-norm.cpp-native": {
-  "text": "776.4",
-  "value": 776.36261
+  "text": "314.6",
+  "value": 314.559009
  },
  "build.clean.spectral-norm.rust": {
-  "text": "3186.0",
-  "value": 3186.033145
+  "text": "1446.2",
+  "value": 1446.218669
  },
  "build.clean.spectral-norm.rust-native": {
-  "text": "3214.6",
-  "value": 3214.603904
+  "text": "1438.5",
+  "value": 1438.488925
  },
  "build.clean.spectral-norm.zig": {
-  "text": "16228.3",
-  "value": 16228.284085
+  "text": "7687.2",
+  "value": 7687.239562
  },
  "build.clean.spectral-norm.zig-native": {
-  "text": "19446.7",
-  "value": 19446.716077
+  "text": "8738.6",
+  "value": 8738.560358
  },
  "build.clean.tail.c": {
-  "text": "163.4",
-  "value": 163.445018
+  "text": "56.1",
+  "value": 56.11076
  },
  "build.clean.tail.c-native": {
-  "text": "162.4",
-  "value": 162.43548
+  "text": "57.4",
+  "value": 57.350172
  },
  "build.clean.tail.cig-untyped": {
-  "text": "110.5",
-  "value": 110.46398
+  "text": "58.2",
+  "value": 58.174675
  },
  "build.clean.tail.cigar": {
-  "text": "117.7",
-  "value": 117.735871
+  "text": "63.6",
+  "value": 63.592201
  },
  "build.clean.tail.cpp": {
-  "text": "801.9",
-  "value": 801.863327
+  "text": "320.3",
+  "value": 320.297827
  },
  "build.clean.tail.cpp-native": {
-  "text": "748.2",
-  "value": 748.218714
+  "text": "317.3",
+  "value": 317.330194
  },
  "build.clean.tail.rust": {
-  "text": "3243.7",
-  "value": 3243.743056
+  "text": "1460.1",
+  "value": 1460.054154
  },
  "build.clean.tail.rust-native": {
-  "text": "3253.3",
-  "value": 3253.347286
+  "text": "1490.8",
+  "value": 1490.76482
  },
  "build.clean.tail.zig": {
-  "text": "16530.1",
-  "value": 16530.131875
+  "text": "7603.0",
+  "value": 7603.034921
  },
  "build.clean.tail.zig-native": {
-  "text": "19179.2",
-  "value": 19179.221403
+  "text": "9051.7",
+  "value": 9051.710621
  },
  "build.edit.hello.c": {
-  "text": "116.7",
-  "value": 116.748325
+  "text": "39.6",
+  "value": 39.583674
  },
  "build.edit.hello.cig-untyped": {
-  "text": "106.8",
-  "value": 106.810741
+  "text": "57.4",
+  "value": 57.38888
  },
  "build.edit.hello.cigar": {
-  "text": "114.3",
-  "value": 114.333561
+  "text": "47.0",
+  "value": 47.040354
  },
  "build.edit.hello.cpp": {
-  "text": "542.9",
-  "value": 542.869788
+  "text": "207.0",
+  "value": 207.01065
  },
  "build.edit.hello.rust": {
-  "text": "3039.9",
-  "value": 3039.930836
+  "text": "1368.0",
+  "value": 1367.976797
  },
  "build.edit.hello.zig": {
-  "text": "16027.3",
-  "value": 16027.296611
+  "text": "7674.2",
+  "value": 7674.213372
  },
  "build.edit.json.c": {
-  "text": "471.4",
-  "value": 471.408148
+  "text": "181.5",
+  "value": 181.509874
  },
  "build.edit.json.cig-untyped": {
-  "text": "81.0",
-  "value": 81.018404
+  "text": "78.4",
+  "value": 78.375075
  },
  "build.edit.json.cigar": {
-  "text": "82.8",
-  "value": 82.807931
+  "text": "93.2",
+  "value": 93.166105
  },
  "build.edit.json.cpp": {
-  "text": "1679.1",
-  "value": 1679.091402
+  "text": "721.0",
+  "value": 721.002281
  },
  "build.edit.json.rust": {
-  "text": "3414.5",
-  "value": 3414.538945
+  "text": "1528.6",
+  "value": 1528.59261
  },
  "build.edit.json.zig": {
-  "text": "10177.3",
-  "value": 10177.326988
+  "text": "7730.5",
+  "value": 7730.507693
  },
  "build.edit.nbody.c": {
-  "text": "230.0",
-  "value": 230.017731
+  "text": "79.1",
+  "value": 79.136055
  },
  "build.edit.nbody.cig-untyped": {
-  "text": "170.6",
-  "value": 170.603638
+  "text": "80.7",
+  "value": 80.715224
  },
  "build.edit.nbody.cigar": {
-  "text": "169.7",
-  "value": 169.737756
+  "text": "84.5",
+  "value": 84.49335
  },
  "build.edit.nbody.cpp": {
-  "text": "709.3",
-  "value": 709.26526
+  "text": "281.9",
+  "value": 281.915123
  },
  "build.edit.nbody.rust": {
-  "text": "3185.9",
-  "value": 3185.856366
+  "text": "1442.9",
+  "value": 1442.851461
  },
  "build.edit.nbody.zig": {
-  "text": "16313.3",
-  "value": 16313.281729
+  "text": "7602.7",
+  "value": 7602.682565
+ },
+ "build.profile": {
+  "text": "performance",
+  "value": "performance"
  },
  "built.c": {
   "text": "16",
@@ -2316,8 +2320,8 @@
   "value": "2026-12-26T04:00:48Z"
  },
  "date.last": {
-  "text": "2026-12-26T05:07:41Z",
-  "value": "2026-12-26T05:07:41Z"
+  "text": "2026-12-26T05:24:14Z",
+  "value": "2026-12-26T05:24:14Z"
  },
  "flags.c": {
   "text": "-std=c17 -O3 -march=x86-64 -flto -ffp-contract=off",
