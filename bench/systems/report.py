@@ -294,6 +294,12 @@ class Numbers:
         if loads:
             self.put("load.min", min(loads), "%.1f" % min(loads))
             self.put("load.max", max(loads), "%.1f" % max(loads))
+        profiles = []
+        for r in self.rows:
+            if r["part"] == "time" and r.get("profile") and r["profile"] not in profiles:
+                profiles.append(r["profile"])
+        if profiles:
+            self.put("load.profile", ", ".join(profiles), ", ".join(profiles))
         if self.rows:
             self.put("date.first", self.rows[0]["at"], self.rows[0]["at"])
             self.put("date.last", self.rows[-1]["at"], self.rows[-1]["at"])
@@ -465,6 +471,7 @@ class Numbers:
                       ("the tail's reader on CPU", "machine.reader"),
                       ("load average during the rounds, lowest", "load.min"),
                       ("load average during the rounds, highest", "load.max"),
+                      ("power profile during the rounds", "load.profile"),
                       ("first row (UTC)", "date.first"), ("last row (UTC)", "date.last"),
                       ("launcher's floor: wall, us", "floor.wall"), ("launcher's floor: peak, kB", "floor.peak"),
                       ("launcher's floor: instructions", "floor.instructions")]

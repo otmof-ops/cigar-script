@@ -638,12 +638,16 @@ class Kit:
             order = list(pairs)
             rng.shuffle(order)
             load = read("/proc/loadavg").split()[0]
+            # The laptop's own setting, which decides how fast the core runs; the governor does not say it, and
+            # something may change it between two rounds.
+            profile = (read("/sys/firmware/acpi/platform_profile")
+                       if os.path.exists("/sys/firmware/acpi/platform_profile") else "").strip()
             for program, side, size in order:
                 reports, out, err, _ = self.start(self.run_args(program, side, size), self.run_env(program, side),
                                                   cpu=self.a.cpu, tag="time")
                 status, why = self.verdict(program, size, reports, out, err)
                 fields = {"program": program, "side": side, "size": size, "round": rnd, "status": status,
-                          "load": float(load)}
+                          "load": float(load), **({"profile": profile} if profile else {})}
                 if reports:
                     fields.update({k: reports[0][k] for k in ("wall_ns", "user_us", "sys_us", "peak_kb",
                                                               "minor_faults", "major_faults")})

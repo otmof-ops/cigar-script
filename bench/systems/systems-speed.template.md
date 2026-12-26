@@ -25,7 +25,7 @@ Every number below is made by a named part of `bench/systems/run.py` from the ro
 - **Two costs the first run found are gone from cig:** a removal from a map cost time in the size of the map, and a slice of a text read the whole text. `hashmap` and `k-nucleotide` run at the rule's size now ("What changed since the first run").
 - **Memory, start-up and size are the runtime's:** a CigarScript program is all of cig with the program after it.
 - **Build time is where it stands beside the others,** and two builds are the same bytes.
-- **The load average during the rounds was {{load.min}} to {{load.max}},** on {{machine.cores}} cores. Read the wall times with that in mind.
+- **The load average during the rounds was {{load.min}} to {{load.max}},** on {{machine.cores}} cores, and the laptop's power profile was {{load.profile}} in every round. Read the wall times with that in mind.
 
 ## Conditions
 

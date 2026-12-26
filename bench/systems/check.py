@@ -254,6 +254,9 @@ def compute(rows):
     if loads:
         k["load.min"] = ("%.1f" % min(loads), min(loads))
         k["load.max"] = ("%.1f" % max(loads), max(loads))
+    seen = list(dict.fromkeys(r["profile"] for r in rows if r["part"] == "time" and r.get("profile")))
+    if seen:
+        k["load.profile"] = (", ".join(seen), ", ".join(seen))
     if rows:
         k["date.first"] = (rows[0]["at"], rows[0]["at"])
         k["date.last"] = (rows[-1]["at"], rows[-1]["at"])
@@ -391,6 +394,7 @@ def tables(k, sizes, phase_sizes, earlier):
                  ("the tail's reader on CPU", "machine.reader"),
                  ("load average during the rounds, lowest", "load.min"),
                  ("load average during the rounds, highest", "load.max"),
+                 ("power profile during the rounds", "load.profile"),
                  ("first row (UTC)", "date.first"), ("last row (UTC)", "date.last"),
                  ("launcher's floor: wall, us", "floor.wall"), ("launcher's floor: peak, kB", "floor.peak"),
                  ("launcher's floor: instructions", "floor.instructions")]
