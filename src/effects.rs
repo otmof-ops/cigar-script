@@ -27,7 +27,9 @@ use std::collections::{HashMap, HashSet};
 
 /// The methods of a list and of a map that write the value they are called
 /// on. cig's `sort`, `reverse` and `unique` give a new list.
-pub const MUTATORS: &[&str] = &["push", "pop", "insert", "remove", "set", "delete", "clear"];
+pub const MUTATORS: &[&str] = &[
+    "push", "pop", "insert", "remove", "set", "delete", "clear", "extend", "inc",
+];
 
 /// What one function writes, and what it gives back.
 #[derive(Default, Clone, Debug, PartialEq)]

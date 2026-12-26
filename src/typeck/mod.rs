@@ -6,6 +6,7 @@
 //! `Any`, and `Any` never produces an error. It reports only what it can
 //! prove wrong (docs: SPEC section 4, codes E1201-E1218, E1311-E1313).
 
+mod alone;
 mod bounds;
 mod derive;
 pub mod fixed;
@@ -23,7 +24,8 @@ use cigscript::syntax::ast::*;
 use cigscript::syntax::lexer::tokenize;
 use cigscript::syntax::span::Span;
 use cigscript::syntax::token::TokenKind;
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Check a lowered program. `original` maps a lowered byte offset to the original file's.
 ///
@@ -82,6 +84,8 @@ pub struct Output {
     /// still widening is not sure of its types.
     pub known: known::Known,
     pub settled: bool,
+    /// What is proven of each function the file exports, for whoever uses it.
+    pub proven: HashMap<String, types::Proven>,
     /// Where each such write is, in the lowered text. One in the text the
     /// lowering appends (a derived `impl`, the helpers of a keyed map) is
     /// the lowering's own, into what the helper keeps for itself, and does
@@ -200,18 +204,23 @@ pub fn check_all_strength(
     // write no result are proven to give (`results`): a pass reads what the
     // pass before it found, and each finding rests on the ones before it
     // alone, so a pass may use them whether or not a later one finds more.
-    let mut before = Before::default();
+    let mut before = Before {
+        alone: alone::alone(ast, &prog),
+        ..Before::default()
+    };
     let (mut pass, mut rounds) = (0, 0);
     loop {
         let (mut out, widened, doubts, found) =
             check_pass(ast, &prog, original, source, text, strength, &before);
         let settled = widened.is_empty() && doubts.is_subset(&before.doubted);
+        // Doubts alone can take more passes: a function hands on what it was
+        // handed. There are only so many, and none is ever taken back.
         if settled && found != before.results && rounds < 4 {
             before.results = found;
             rounds += 1;
             continue;
         }
-        if settled || pass == 3 {
+        if settled || pass == 3 && !widened.is_empty() || pass == 12 {
             // Passes ran out with names still turning up: nothing is proven.
             out.keeps_checks |= !settled;
             out.settled = settled;
@@ -233,9 +242,25 @@ pub fn check_all_strength(
 /// none.
 #[derive(Default)]
 struct Before {
+    /// This one is what the text says, and no pass changes it.
+    alone: alone::Alone,
     seeds: HashMap<usize, Ty>,
-    doubted: HashSet<usize>,
+    doubted: HashSet<Doubt>,
     results: HashMap<usize, Ty>,
+}
+
+/// What turned out not to be proven. The next pass doesn't believe it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Doubt {
+    /// The value of the name, or the result of the function, declared there.
+    Of(usize),
+    /// Of the `pull` declared there, the parameter that far along, which is a
+    /// function: that it is only ever called with values proven to be of the
+    /// types it takes. Then what is handed for it needs no checks of its own.
+    Called(usize, usize),
+    /// Of the same: that whatever is handed for it is proven to give what the
+    /// parameter's type says.
+    Gives(usize, usize),
 }
 
 /// One way out of a function that writes no result.
@@ -374,10 +399,10 @@ fn check_pass(
 ) -> (
     Output,
     HashMap<usize, Ty>,
-    HashSet<usize>,
+    HashSet<Doubt>,
     HashMap<usize, Ty>,
 ) {
-    let mut ck = Ck::new(prog, original);
+    let mut ck = Ck::new(prog, original, &before.alone);
     ck.source = source;
     ck.text = text;
     ck.strength = strength;
@@ -453,6 +478,27 @@ fn check_pass(
     ck.top_assigned = assigned(&ast.body);
     ck.stmts(&ast.body);
     ck.doors(ast);
+    let mut proven = HashMap::new();
+    for s in &ast.body {
+        let Stmt::Pull(f) = s else { continue };
+        let Some(sig) = prog.fns.get(&f.span.start).filter(|s| s.public) else {
+            continue;
+        };
+        let doubt = |d: Doubt| ck.doubted.contains(&d) || ck.doubts.contains(&d);
+        let calls = |(i, p): (usize, &types::Param)| {
+            matches!(p.ty, Some(Ty::Fn(..))) && !doubt(Doubt::Called(f.span.start, i))
+        };
+        let of = types::Proven {
+            calls: sig.params.iter().enumerate().map(calls).collect(),
+            gives: !doubt(Doubt::Of(f.span.start)),
+            door: ck.with_doors.contains(&f.name),
+            // That takes the text without the checks ([`crate::check`]).
+            endless: false,
+        };
+        proven.insert(f.name.clone(), of);
+    }
+    // One that nothing in this pass rested on changes nothing.
+    let doubts = &ck.doubts & &*ck.believed.borrow();
     (
         Output {
             errors: ck.diags,
@@ -467,10 +513,11 @@ fn check_pass(
             keeps_checks: ck.unsafe_writes,
             known: ck.known,
             settled: false,
+            proven,
             unsafe_at: ck.unsafe_at,
         },
         ck.widened,
-        ck.doubts,
+        doubts,
         decide(&ck.ways),
     )
 }
@@ -593,7 +640,14 @@ fn path_root_name(e: &Expr) -> Option<&str> {
 /// source: these are the entries that call `borrow_mut`. `sort`,
 /// `sort_by` and `reverse` are pure in cig (they clone and return a new
 /// list), so they are not here.
-const STICK_MUTATORS: &[&str] = &["push", "pop", "insert", "remove", "set", "clear", "delete"];
+const STICK_MUTATORS: &[&str] = crate::effects::MUTATORS;
+
+/// The methods of a list that call what they are handed with the list's items
+/// (`reduce` with what the call before gave too, which nothing proves), and
+/// keep nothing of it.
+const CALLS_WITH_ITEMS: &[&str] = &[
+    "map", "filter", "reduce", "each", "any", "all", "find", "sort_by",
+];
 
 /// Does a value in a mutable container's type argument fit? A mutable
 /// container is invariant: `List<Int>` is not a `List<Any>`, because the
@@ -827,7 +881,7 @@ fn guard_of(s: &Stmt) -> Option<Guard> {
     };
     Some(Guard {
         var: var.clone(),
-        want: decode(&args[1])?,
+        want: decode_test(&args[1])?,
         what: lit_str(&args[2])?,
         span: *span,
         why: callee.span,
@@ -929,6 +983,48 @@ fn has_any(t: &Ty) -> bool {
         Ty::KeyMap(a, b) => has_any(a) || has_any(b),
         _ => false,
     }
+}
+
+/// Is there an `Any` in `t`, or among the types a record or an enum in it is
+/// given? What is written into a `Vector<Any>` may be in a `Vector<Int>`, which
+/// is another name for the same one.
+fn any_within(t: &Ty) -> bool {
+    match t {
+        Ty::Any => true,
+        Ty::List(a) | Ty::ListView(a) | Ty::Map(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Channel(a) => {
+            any_within(a)
+        }
+        Ty::KeyMap(a, b) => any_within(a) || any_within(b),
+        Ty::Record(_, args) | Ty::Enum(_, args) => args.iter().any(any_within),
+        _ => false,
+    }
+}
+
+/// Does `t` name a type parameter? No test at run time tells one.
+fn names_a_parameter(t: &Ty) -> bool {
+    match t {
+        Ty::Param(_) => true,
+        Ty::List(a) | Ty::ListView(a) | Ty::Map(a) | Ty::Set(a) | Ty::Opt(a) | Ty::Channel(a) => {
+            names_a_parameter(a)
+        }
+        Ty::KeyMap(a, b) => names_a_parameter(a) || names_a_parameter(b),
+        Ty::Record(_, args) | Ty::Enum(_, args) => args.iter().any(names_a_parameter),
+        _ => false,
+    }
+}
+
+/// Can a value of type `t` be changed by whoever is handed it?
+fn can_be_written(t: &Ty) -> bool {
+    matches!(
+        strip_opt(t),
+        Ty::List(_)
+            | Ty::Map(_)
+            | Ty::Set(_)
+            | Ty::KeyMap(..)
+            | Ty::Channel(_)
+            | Ty::Record(..)
+            | Ty::Enum(..)
+    )
 }
 
 /// Does `t` name one of the type parameters `gens`?
@@ -1075,6 +1171,16 @@ fn given(gens: &[String], args: &[Ty]) -> HashMap<String, Ty> {
 
 /// Read a runtime descriptor (`{k: "list", of: {k: "int"}}`) back into a type.
 fn decode(e: &Expr) -> Option<Ty> {
+    decoded(e, &Ty::Any)
+}
+
+/// [`decode`], for the value a test is of. All a descriptor says of a function
+/// is that it is one, which is no type to call it by, and is what the test asks.
+fn decode_test(e: &Expr) -> Option<Ty> {
+    decoded(e, &Ty::Fn(Vec::new(), Box::new(Ty::Any)))
+}
+
+fn decoded(e: &Expr, function: &Ty) -> Option<Ty> {
     let ExprKind::Map(entries) = &e.kind else {
         return None;
     };
@@ -1084,11 +1190,12 @@ fn decode(e: &Expr) -> Option<Ty> {
             _ => None,
         })
     };
-    let inner = || get("of").and_then(decode).unwrap_or(Ty::Any);
+    let part = |e: &Expr| decoded(e, function).unwrap_or(Ty::Any);
+    let inner = || get("of").map_or(Ty::Any, part);
     let name = || get("name").and_then(lit_str).unwrap_or_default();
     // What a generic record or enum is of (`Box<Int>`).
     let args = || match get("args").map(|a| &a.kind) {
-        Some(ExprKind::List(items)) => items.iter().map(|i| decode(i).unwrap_or(Ty::Any)).collect(),
+        Some(ExprKind::List(items)) => items.iter().map(part).collect(),
         _ => Vec::new(),
     };
     Some(match lit_str(get("k")?)?.as_str() {
@@ -1110,6 +1217,7 @@ fn decode(e: &Expr) -> Option<Ty> {
             .find(|(n, _)| *n == name())
             .map(|(_, s)| Ty::Sized(*s))
             .unwrap_or(Ty::Any),
+        "fn" => function.clone(),
         _ => Ty::Any,
     })
 }
@@ -1151,6 +1259,19 @@ struct Var {
     /// What a `stick` typed `Any` is proven to hold all the same: the result
     /// of a function that writes none.
     made: Option<Ty>,
+    /// A parameter of a `pull` that is itself a function: where the `pull` is
+    /// declared, and how far along the parameter is ([`Doubt`]).
+    param_of: Option<(usize, usize)>,
+}
+
+/// Is `t`, what a function handed for a parameter gives, a type parameter of the
+/// function it is handed to, and nothing else? Then that one knows nothing of
+/// what comes back, and does nothing but hand it on.
+fn unread<'g>(t: &Ty, gens: &'g [String]) -> Option<&'g String> {
+    match strip_opt(t) {
+        Ty::Param(p) => gens.iter().find(|g| **g == p),
+        _ => None,
+    }
 }
 
 /// The names a block's own statements bring.
@@ -1166,6 +1287,8 @@ struct Names {
 
 struct FnCtx {
     name: String,
+    /// Where a function of the file's is declared: nothing for a `pack`.
+    at: Option<usize>,
     ret: Option<Ty>,
     coughs: Vec<Ty>,
     try_depth: usize,
@@ -1201,6 +1324,10 @@ struct Ck<'a> {
     last_args: Vec<Ty>,
     /// What the last call `apply` checked bound each type parameter to.
     last_binds: HashMap<String, Ty>,
+    /// What the last call's type parameters are proven to be ([`Ck::told`]).
+    last_told: HashMap<String, Ty>,
+    /// The name read now is what is called, not a value (its place).
+    callee: Option<usize>,
     /// The type parameters of the functions being checked and their bounds
     /// (#38), innermost last.
     bounds: Vec<HashMap<String, Vec<String>>>,
@@ -1243,6 +1370,11 @@ struct Ck<'a> {
     /// The records made with a part the checker could not prove and could
     /// write no check for, by where each is written.
     loose: HashSet<(usize, usize)>,
+    /// What each call of a function with type parameters gives, where the call
+    /// and the function are proven ([`Ck::sound_call`]). A parameter no
+    /// argument told is a [`Ty::Never`]: whatever is made without knowing it
+    /// is right for any.
+    given: HashMap<(usize, usize), Ty>,
     /// The dispatchers declared beside a statement.
     dispatchers: Vec<Dispatcher>,
     ctx: Vec<FnCtx>,
@@ -1268,6 +1400,18 @@ struct Ck<'a> {
     /// The parameter types a `pack` about to be read takes from where it is
     /// written.
     pack_params: Option<Vec<Option<Ty>>>,
+    /// And the types of the values it is only ever called with, where that is
+    /// proven.
+    pack_proven: Option<Vec<Ty>>,
+    /// The method called next calls what it is handed with the items of a list
+    /// that is proven to be what its type says.
+    with_items: bool,
+    /// Which parameters of the function called next are honest
+    /// ([`Doubt::Called`]).
+    honest: Vec<bool>,
+    /// Where a parameter that is a function is named without anybody getting
+    /// to call it: handed on to an honest one, or looked at by a check.
+    handed: HashSet<usize>,
     /// What each function of the file writes (#22 D2).
     effects: crate::effects::Table,
     /// Each `roll` nobody typed that became `Any`: where it is declared in
@@ -1308,15 +1452,39 @@ struct Ck<'a> {
     quick: bool,
     /// The `roll`s with no written type that an earlier pass saw given a
     /// value it could not prove, by declaration; and what this pass saw.
-    doubted: HashSet<usize>,
-    doubts: HashSet<usize>,
+    doubted: HashSet<Doubt>,
+    doubts: HashSet<Doubt>,
+    /// The writes into what nobody else has.
+    alone: &'a alone::Alone,
+    /// The function values, by where they start, that are handed to a call which
+    /// keeps none of them.
+    stays: HashSet<usize>,
+    /// What was asked about and not in doubt then.
+    believed: RefCell<HashSet<Doubt>>,
+    /// What each `pack` written so far is proven to give, by where it starts.
+    packs_give: HashMap<usize, Ty>,
+    /// The functions with a door beside them.
+    with_doors: HashSet<String>,
+    /// The functions of other files that `use` named here: where the statement
+    /// that binds each ends, and the name of its module.
+    brought: HashMap<String, (usize, String)>,
+    /// The ones that are called past their door.
+    past_doors: BTreeSet<String>,
+    /// Where a function of the file is named for a parameter that is only called
+    /// with what is proven to be of the types it takes: it goes itself, and not
+    /// its door.
+    straight: HashSet<usize>,
     seen: HashSet<(&'static str, usize, usize)>,
     /// The types found, for a compiler ([`known`]).
     known: known::Known,
 }
 
 impl<'a> Ck<'a> {
-    fn new(prog: &'a types::Program, original: &'a dyn Fn(usize) -> usize) -> Self {
+    fn new(
+        prog: &'a types::Program,
+        original: &'a dyn Fn(usize) -> usize,
+        alone: &'a alone::Alone,
+    ) -> Self {
         let mut fns = HashMap::new();
         for s in prog.fns.values() {
             fns.insert(s.name.clone(), s.clone());
@@ -1359,6 +1527,8 @@ impl<'a> Ck<'a> {
             locals: 0,
             last_args: Vec::new(),
             last_binds: HashMap::new(),
+            last_told: HashMap::new(),
+            callee: None,
             bounds: Vec::new(),
             selecting: std::cell::Cell::new(0),
             scopes: vec![],
@@ -1376,6 +1546,7 @@ impl<'a> Ck<'a> {
             deciding: HashSet::new(),
             ways: HashMap::new(),
             loose: HashSet::new(),
+            given: HashMap::new(),
             dispatchers: Vec::new(),
             ctx: vec![],
             closure_assigned: HashSet::new(),
@@ -1384,6 +1555,10 @@ impl<'a> Ck<'a> {
             widened: HashMap::new(),
             soft: None,
             pack_params: None,
+            pack_proven: None,
+            with_items: false,
+            honest: Vec::new(),
+            handed: HashSet::new(),
             effects: crate::effects::Table::default(),
             any_rolls: Vec::new(),
             parts: HashMap::new(),
@@ -1402,6 +1577,14 @@ impl<'a> Ck<'a> {
             quick: true,
             doubted: HashSet::new(),
             doubts: HashSet::new(),
+            alone,
+            stays: HashSet::new(),
+            believed: RefCell::new(HashSet::new()),
+            packs_give: HashMap::new(),
+            straight: HashSet::new(),
+            with_doors: HashSet::new(),
+            brought: HashMap::new(),
+            past_doors: BTreeSet::new(),
             fn_assigned: Vec::new(),
             arm: None,
             seen: HashSet::new(),
@@ -1546,11 +1729,21 @@ impl<'a> Ck<'a> {
                         // Nothing in a function can test that a value is a
                         // `T`: a result whose type names a type parameter is
                         // the caller's to check.
+                        // What it is proven to give is this call's own.
                         let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
                         s.ret.as_ref().is_some_and(|r| !mentions(r, &gens))
+                            || self.given.contains_key(&(e.span.start, e.span.end))
                     } else {
                         self.fixed_trusted(e)
                     }
+                }
+                // What a parameter gives, whoever hands one over has seen to;
+                // what another file's function gives, that file.
+                ExprKind::Ident(f) => {
+                    let of = self.find_var(f).and_then(|v| v.param_of);
+                    self.given.contains_key(&(e.span.start, e.span.end))
+                        || of.is_some_and(|(at, i)| !self.in_doubt(Doubt::Gives(at, i)))
+                            && !self.unsure(f)
                 }
                 _ => false,
             },
@@ -1559,6 +1752,7 @@ impl<'a> Ck<'a> {
                     || self.fixed_trusted(e)
                     // What one `impl`'s function declares and checks.
                     || self.static_ret.contains(&(e.span.start, e.span.end))
+                    || self.given.contains_key(&(e.span.start, e.span.end))
             }
             _ => false,
         }
@@ -1687,17 +1881,23 @@ impl<'a> Ck<'a> {
         })
     }
 
-    /// The result type of the function `e` calls by its name, where it is
-    /// declared and names no type parameter.
+    /// The result type of the function `e` calls by its name: the declared one,
+    /// or what this call is proven to give where that names a type parameter.
     fn declared_result(&self, e: &Expr) -> Option<Ty> {
+        if let Some(t) = self.given.get(&(e.span.start, e.span.end)) {
+            return Some(t.clone());
+        }
         let ExprKind::Call { callee, .. } = &e.kind else {
             return None;
         };
         let ExprKind::Ident(f) = &callee.kind else {
             return None;
         };
-        if self.find_var(f).is_some() {
-            return None;
+        if let Some(v) = self.find_var(f) {
+            return match (&v.ty, v.param_of) {
+                (Ty::Fn(_, gives), Some(_)) => Some((**gives).clone()),
+                _ => None,
+            };
         }
         self.fn_named(f)
             .filter(|s| s.generics.is_empty())
@@ -1789,10 +1989,42 @@ impl<'a> Ck<'a> {
                 (Ty::Float, Some(_)) | (Ty::Int, Some(Num::Whole))
             )
             || self.fixed_ty(e).is_some_and(|t| proves(&t, want))
+            || self.built_as(e, want)
     }
 
-    /// The type of a name, of a field of a record, or of an element of a
-    /// list or a map reached from one, read without checking anything.
+    /// Is a list or a map that `e` makes a `want`, part by part? Nobody has
+    /// it yet under another type, so what it is made of says what it is:
+    /// `[null, null]` is a `List<T?>`, and so is `[null].repeat(n)`.
+    fn built_as(&self, e: &Expr, want: &Ty) -> bool {
+        let part = |x: &Expr, t: &Ty| {
+            let found = self.known_ty(x).unwrap_or(Ty::Any);
+            self.proves_value(x, &found, t)
+        };
+        match (&e.kind, &strip_opt(want)) {
+            (ExprKind::List(items), Ty::List(t) | Ty::ListView(t)) => {
+                items.iter().all(|i| part(i, t))
+            }
+            (ExprKind::Map(entries), Ty::Map(t)) => entries.iter().all(|(_, v)| part(v, t)),
+            (
+                ExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                },
+                Ty::List(_),
+            ) => part(lhs, want) && part(rhs, want),
+            (ExprKind::Method { receiver, .. }, Ty::List(_)) => {
+                self.fixed_of(e)
+                    .is_some_and(|(row, ..)| row.gives == fixed::Gives::ItsItems)
+                    && part(receiver, want)
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of a name or of what a function of the file gives, of a field of
+    /// a record, or of an element of a list or a map reached from one, read
+    /// without checking anything.
     fn path_ty(&self, e: &Expr) -> Option<Ty> {
         match &e.kind {
             ExprKind::Ident(n) => self.find_var(n).map(|v| strip_opt(&v.ty)),
@@ -1803,16 +2035,20 @@ impl<'a> Ck<'a> {
             },
             ExprKind::Member { object, name, .. } => match self.path_ty(object)? {
                 Ty::Map(t) => Some(strip_opt(&t)),
-                Ty::Record(r, _) => {
+                Ty::Record(r, args) => {
                     let rd = self.prog.records.get(&r)?;
-                    if !rd.generics.is_empty() {
-                        return None;
-                    }
                     let (_, t) = rd.fields.iter().find(|(f, _)| f == name)?;
-                    Some(strip_opt(t))
+                    Some(strip_opt(&subst(
+                        t,
+                        &rd.generics,
+                        &given(&rd.generics, &args),
+                    )))
                 }
                 _ => None,
             },
+            ExprKind::Call { .. } | ExprKind::Method { .. } => {
+                self.declared_result(e).map(|t| strip_opt(&t))
+            }
             _ => None,
         }
     }
@@ -1966,8 +2202,31 @@ impl<'a> Ck<'a> {
     fn shown(&self, e: &Expr) -> Option<&Ty> {
         match &e.kind {
             ExprKind::Ident(n) if !self.unsure(n) => self.find_var(n).and_then(|v| v.made.as_ref()),
-            _ => self.result_of(e),
+            _ => self
+                .result_of(e)
+                .or_else(|| self.given.get(&(e.span.start, e.span.end))),
         }
+    }
+
+    /// What the `pack` that starts at `at` is proven to give, from its ways out
+    /// and whether its body always `ends` in one.
+    fn pack_gives(&mut self, at: usize, outs: Vec<Out>, ends: bool) {
+        let mut all = (!ends).then_some(Ty::Null);
+        for out in outs {
+            let t = match out {
+                Out::Proven(t) => Some(t),
+                Out::Calls(f) => self.results.get(&f).cloned(),
+                Out::Unproven => None,
+            };
+            all = t.and_then(|t| together(all.as_ref(), &t));
+            if all.is_none() {
+                break;
+            }
+        }
+        match all {
+            Some(t) => self.packs_give.insert(at, t),
+            None => self.packs_give.remove(&at),
+        };
     }
 
     /// The way out a `snuff` of `e`, of static type `found`, is.
@@ -2032,9 +2291,71 @@ impl<'a> Ck<'a> {
             .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
     }
 
+    /// Did anything speak against it, in this pass or one before?
+    fn in_doubt(&self, d: Doubt) -> bool {
+        let doubt = self.doubted.contains(&d) || self.doubts.contains(&d);
+        if !doubt {
+            self.believed.borrow_mut().insert(d);
+        }
+        doubt
+    }
+
+    /// What the function `f` names or writes out is proven to give whoever calls
+    /// it, if anything.
+    fn proven_to_give(&self, f: &Expr) -> Option<Ty> {
+        let n = match &f.kind {
+            ExprKind::Lambda { .. } => return self.packs_give.get(&f.span.start).cloned(),
+            ExprKind::Ident(n) if !self.unsure(n) => n,
+            _ => return None,
+        };
+        if let Some(v) = self.find_var(n) {
+            let (Ty::Fn(_, gives), Some((at, i))) = (&v.ty, v.param_of) else {
+                // Another file's function checks what it gives back.
+                let theirs = self.imported(n).filter(|s| s.generics.is_empty());
+                return theirs.and_then(|s| s.ret.clone());
+            };
+            return (!self.in_doubt(Doubt::Gives(at, i))).then(|| (**gives).clone());
+        }
+        // And so does one of this file where it writes a result.
+        let s = self.fn_named(n).filter(|s| s.generics.is_empty())?;
+        s.ret
+            .clone()
+            .or_else(|| self.results.get(&self.fn_at(n)?).cloned())
+    }
+
+    /// The functions handed over that aren't proven to give what the parameters
+    /// they are for say, with `told` for the type parameters `gens`.
+    fn functions_that_may_not(
+        &self,
+        params: &[Ty],
+        gens: &[String],
+        told: &HashMap<String, Ty>,
+        args: &[Expr],
+    ) -> Vec<usize> {
+        let may_not = |(i, p): (usize, &Ty)| {
+            let Ty::Fn(_, wanted) = p else { return None };
+            let free = unread(wanted, gens).is_some_and(|g| {
+                // Of whatever type it is, no other argument said which.
+                told.get(g).is_none_or(|t| *t == Ty::Any)
+            });
+            let known = !mentions(wanted, gens) || !told.is_empty();
+            let given = args.get(i).and_then(|a| self.proven_to_give(a));
+            let given = given.is_some_and(|t| proves(&t, &subst(wanted, gens, told)));
+            (!free && !(known && given)).then_some(i)
+        };
+        params.iter().enumerate().filter_map(may_not).collect()
+    }
+
     /// The innermost name `n` holds a value the checker cannot prove.
     fn doubt(&mut self, n: &str) {
         self.set_all(n, |v| v.proven = false);
+    }
+
+    /// Is what is written into where the name at `at` stands a list or a map
+    /// that nobody else has? Then no other name says what it holds.
+    fn only_here(&self, at: usize) -> bool {
+        let within = self.alone.get(&at);
+        within.is_some_and(|fs| fs.iter().all(|f| self.stays.contains(f)))
     }
 
     /// A value is written into a list, a map or a record of type `holder`,
@@ -2051,17 +2372,20 @@ impl<'a> Ck<'a> {
         set: bool,
         at: usize,
     ) {
-        let fine = !has_any(holder)
-            && want.is_some_and(|w| {
-                if set {
-                    self.proven_value(value, vt, w)
-                } else {
-                    self.trusted(value)
-                        &&
-                        // `xs[i] += v`: the sum of two proven numbers or texts.
-                        !matches!(strip_opt(w), Ty::Sized(_))
-                }
-            });
+        let fits = |w: &Ty| {
+            if set {
+                self.proven_value(value, vt, w)
+            } else {
+                self.trusted(value)
+                    &&
+                    // `xs[i] += v`: the sum of two proven numbers or texts.
+                    !matches!(strip_opt(w), Ty::Sized(_))
+            }
+        };
+        let fine = match any_within(holder) {
+            false => want.is_some_and(fits),
+            true => self.only_here(at) && want.is_some_and(|w| *w == Ty::Any || fits(w)),
+        };
         if !fine {
             self.unsafe_at.push(at);
         }
@@ -2135,12 +2459,162 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// `v`, of type `t`, is what the function here gives back. Where its
+    /// declared result names a type parameter, no check tells whether it is
+    /// one: the function is proven to give it, or its callers can't rely on it.
+    fn gives(&mut self, v: &Expr, t: &Ty) {
+        let Some((at, ret)) = self
+            .ctx
+            .last()
+            .and_then(|c| Some((c.at?, c.ret.clone()?)))
+            .filter(|(_, ret)| names_a_parameter(ret))
+        else {
+            return;
+        };
+        if !self.proven_value(v, t, &ret) {
+            self.doubts.insert(Doubt::Of(at));
+        }
+    }
+
+    /// Some that call the `pull` declared at `at` are not seen: they may hand it
+    /// any function.
+    fn handed_anything(&mut self, at: usize, s: &types::FnSig) {
+        let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
+        for (i, p) in s.params.iter().enumerate() {
+            if matches!(&p.ty, Some(Ty::Fn(_, gives)) if unread(gives, &gens).is_none()) {
+                self.doubts.insert(Doubt::Gives(at, i));
+            }
+        }
+    }
+
+    /// `stick plan = _cg_mod_plan()`, and `stick f = plan.f` after it, as the
+    /// lowering writes a `use`. Where checks are left out a module gives two
+    /// tables: its functions behind their doors, which is the module, and the
+    /// functions themselves, for the calls that are proven.
+    fn binds_a_module(&mut self, name: &str, value: &Expr, span: Span) {
+        match &value.kind {
+            ExprKind::Call { callee, .. } => {
+                let ExprKind::Ident(made) = &callee.kind else {
+                    return;
+                };
+                if !made.starts_with("_cg_mod_") {
+                    return;
+                }
+                let first = format!(
+                    "stick __cg_b_{name} = {made}(); stick __cg_o_{name} = __cg_b_{name}.itself; "
+                );
+                let edits = [
+                    Resolution::Insert {
+                        at: span.start,
+                        text: first,
+                    },
+                    Resolution::Rename {
+                        start: value.span.start,
+                        end: value.span.end,
+                        text: format!("__cg_b_{name}.doors"),
+                    },
+                ];
+                self.audit.extend(edits.iter().cloned());
+                self.elide.extend(edits);
+            }
+            ExprKind::Member {
+                object, name: of, ..
+            } if of == name => {
+                if let ExprKind::Ident(module) = &object.kind {
+                    if self.prog.module_fns.contains_key(&format!("{module}.{of}")) {
+                        self.brought
+                            .insert(name.to_string(), (value.span.end, module.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A call of another file's function, `what`: `plan.f(x)`, or `f(x)` where
+    /// `use` named it. That file has checked what the function does. A call with
+    /// every argument proven goes past the door: `at` is what names the function
+    /// or its module here, and `itself` what names the one without a door.
+    fn module_call(
+        &mut self,
+        what: &str,
+        sig: &types::FnSig,
+        args: &[Expr],
+        span: Span,
+        (at, itself): (Span, String),
+    ) -> Ty {
+        let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
+        let params = Self::sig_params(sig);
+        let ret = sig.ret.clone().unwrap_or(Ty::Any);
+        self.honest = sig.proven.calls.clone();
+        let t = self.apply(
+            what,
+            &gens,
+            &params,
+            0,
+            None,
+            &ret,
+            args,
+            span,
+            HashMap::new(),
+        );
+        self.check_bounds(what, sig, span, false);
+        let sound = self.sound_call(sig, &gens, &params, args, at.start);
+        let told = std::mem::take(&mut self.last_told);
+        let found = std::mem::take(&mut self.last_args);
+        // Its own file tests what a function gives it, but for a type parameter,
+        // which it can't read: that has to be what the other arguments say.
+        let may_not = self.functions_that_may_not(&params, &gens, &told, args);
+        let unread = |i: &usize| matches!(&params[*i], Ty::Fn(_, r) if unread(r, &gens).is_some());
+        let sound = sound && !may_not.iter().any(unread);
+        if may_not.iter().any(unread) {
+            self.unsafe_at.push(at.start);
+        }
+        // What it gives back its own file has checked, or proven.
+        let gives = subst(&ret, &gens, &told);
+        let checked = sig.ret.is_some() && !mentions(&ret, &gens);
+        if (checked || sound && sig.proven.gives) && !any_within(&gives) {
+            self.given.insert((span.start, span.end), gives);
+        }
+        let mut each = args.iter().zip(&found).zip(&params);
+        let proven = sound
+            && args.len() == params.len()
+            && each.all(|((a, t), p)| {
+                let p = subst(p, &gens, &told);
+                !crate::lower::ty::checks(&p) || self.proven_value(a, t, &p)
+            });
+        if proven && sig.proven.door && !self.unsure(self.text_at(at)) {
+            if !what.contains('.') {
+                self.past_doors.insert(what.to_string());
+            }
+            let past = Resolution::Rename {
+                start: at.start,
+                end: at.end,
+                text: itself,
+            };
+            self.audit.push(past.clone());
+            self.elide.push(past);
+        } else if sig.proven.endless {
+            self.unsafe_at.push(at.start);
+        }
+        t
+    }
+
+    fn text_at(&self, at: Span) -> &'a str {
+        self.text.get(at.start..at.end).unwrap_or("")
+    }
+
     /// A function with guards is named here.
     fn fn_use(&mut self, name: &str, at: &Expr, unchecked: bool) {
         if unchecked && self.unsure(name) {
             // What is named here may be another thing's name when this runs:
             // the function keeps its guards.
             self.blocked.insert(name.to_string());
+        }
+        if let Some((at, s)) = self.fn_at(name).zip(self.fn_named(name).cloned()) {
+            if unchecked {
+                self.handed_anything(at, &s);
+            }
         }
         self.fn_uses
             .push((name.to_string(), at.span.start, at.span.end, unchecked));
@@ -2350,6 +2824,11 @@ impl<'a> Ck<'a> {
             self.audit.push(whole.clone());
             self.elide.push(whole);
         }
+        for (n, ..) in &generated {
+            if let Some((at, s)) = self.fn_at(n).zip(self.fn_named(n).cloned()) {
+                self.handed_anything(at, &s);
+            }
+        }
         let mut uses = std::mem::take(&mut self.fn_uses);
         // A helper stands outside every function: a name in it is a
         // built-in's where the file's function of that name is inside one.
@@ -2410,7 +2889,8 @@ impl<'a> Ck<'a> {
             self.elide.push(through);
         }
         for (name, start, end, unchecked) in uses {
-            if !unchecked || !self.open_fns.contains_key(&name) || self.blocked.contains(&name) {
+            let itself = !unchecked || self.straight.contains(&start);
+            if itself || !self.open_fns.contains_key(&name) || self.blocked.contains(&name) {
                 continue;
             }
             let door = Resolution::Rename {
@@ -2422,6 +2902,16 @@ impl<'a> Ck<'a> {
             self.elide.push(door);
             needs.insert(name);
         }
+        for f in std::mem::take(&mut self.past_doors) {
+            if let Some((end, module)) = self.brought.get(&f) {
+                let itself = Resolution::Insert {
+                    at: *end,
+                    text: format!("; stick __cg_o_{f} = __cg_o_{module}.{f}"),
+                };
+                self.audit.push(itself.clone());
+                self.elide.push(itself);
+            }
+        }
         let mut open: Vec<(String, OpenFn)> =
             std::mem::take(&mut self.open_fns).into_iter().collect();
         open.sort_by_key(|(_, f)| f.at);
@@ -2432,6 +2922,7 @@ impl<'a> Ck<'a> {
             self.elide.extend(f.drops);
             self.audit.extend(f.audits);
             if needs.contains(&name) || f.public {
+                self.with_doors.insert(name.clone());
                 let params = f.params.join(", ");
                 let guards: String = f.guards.iter().map(|g| format!("{g}; ")).collect();
                 let door = Resolution::Insert {
@@ -3011,6 +3502,7 @@ impl<'a> Ck<'a> {
                     version: self.versions,
                     rem: None,
                     made: None,
+                    param_of: None,
                 },
             );
         }
@@ -3698,6 +4190,7 @@ impl<'a> Ck<'a> {
                 span,
             } => {
                 self.own_type_of(name, *span);
+                self.binds_a_module(name, value, *span);
                 let bind = self.prog.bindings.get(&span.start).cloned();
                 let bind = bind.map(|b| self.arm_ty(b, value));
                 if let Some(b) = &bind {
@@ -3823,7 +4316,7 @@ impl<'a> Ck<'a> {
                         self.entered.remove(name);
                     }
                 }
-                if !annotated && (!trusted || self.doubted.contains(&span.start)) {
+                if !annotated && (!trusted || self.in_doubt(Doubt::Of(span.start))) {
                     self.doubt(name);
                 }
                 // A `stick` given what a function with no written result
@@ -3838,6 +4331,16 @@ impl<'a> Ck<'a> {
                 // it: it is as proven as the value matched.
                 if annotated && self.pattern_part(given) == Some(false) {
                     self.doubt(name);
+                }
+                // The check of a declared type says nothing of a type
+                // parameter in it: such a name is as proven as its value.
+                let of = self.lookup(name);
+                if annotated && names_a_parameter(&of) {
+                    let found = self.entered.get(name).map(|(t, _)| t.clone());
+                    let found = found.unwrap_or(Ty::Any);
+                    if !(trusted && self.proves_value(given, &found, &of)) {
+                        self.doubt(name);
+                    }
                 }
                 self.know_name(
                     if *mutable {
@@ -3894,7 +4397,8 @@ impl<'a> Ck<'a> {
                 if let Some(v) = value {
                     if matches!(&v.kind, ExprKind::Ident(n) if n.starts_with("__cg_v")) {
                         // checked where the value was bound
-                        self.infer(v);
+                        let t = self.infer(v);
+                        self.gives(v, &t);
                         return;
                     }
                     let target = self.unwrap_check(v).map(|(i, _)| i).unwrap_or(v);
@@ -3910,6 +4414,7 @@ impl<'a> Ck<'a> {
                         let hint =
                             format!("expected `{rt}` here, because of the result type of `{f}`");
                         self.expect(target, &t, &rt, "E1217", hint);
+                        self.gives(target, &t);
                     }
                 } else if let Some(outs) = self.ctx.last_mut().and_then(|c| c.outs.as_mut()) {
                     // A `snuff` with nothing after it gives `null`.
@@ -4188,6 +4693,9 @@ impl<'a> Ck<'a> {
         self.reset_narrowing(&late);
         self.fn_assigned.push(assigned_deep(&f.body.stmts));
         self.open_fn(f, sig.as_ref());
+        if let Some(s) = sig.as_ref().filter(|s| s.public) {
+            self.handed_anything(f.span.start, s);
+        }
         let around = self.enter_function(true);
         self.scopes.push(HashMap::new());
         self.enter_bounds(sig.as_ref());
@@ -4203,7 +4711,12 @@ impl<'a> Ck<'a> {
             };
             let annotated = declared.is_some();
             let sized = matches!(self_ty, Some(Ty::Sized(_)));
-            self.define(pn, declared.or(self_ty).unwrap_or(Ty::Any), true, annotated);
+            let ty = declared.or(self_ty).unwrap_or(Ty::Any);
+            // What the lowering wrote is called where nobody looks.
+            let of = (matches!(ty, Ty::Fn(..)) && !f.name.starts_with("_cg_"))
+                .then_some((f.span.start, i));
+            self.define(pn, ty, true, annotated);
+            self.set_all(pn, |v| v.param_of = of);
             self.know_name(
                 known::Name::Param {
                     function: f.span.start,
@@ -4222,6 +4735,7 @@ impl<'a> Ck<'a> {
             .unwrap_or_else(|| f.name.clone());
         self.ctx.push(FnCtx {
             name: shown,
+            at: Some(f.span.start),
             ret: sig.as_ref().and_then(|s| s.ret.clone()),
             coughs: sig.as_ref().map(|s| s.coughs.clone()).unwrap_or_default(),
             try_depth: 0,
@@ -4328,6 +4842,10 @@ impl<'a> Ck<'a> {
                 let Some(var) = self.find_var(n).cloned() else {
                     return;
                 };
+                if let Some((at, i)) = var.param_of {
+                    // From here on it is another function.
+                    self.doubts.insert(Doubt::Gives(at, i));
+                }
                 if !var.mutable {
                     self.err(
                         "E1215",
@@ -4395,6 +4913,11 @@ impl<'a> Ck<'a> {
                         self.trusted(value)
                     };
                     let checked = crate::lower::ty::checks(&d);
+                    if names_a_parameter(&d) && !proven {
+                        // No check of it says what the type parameter is.
+                        self.doubt(n);
+                        self.unsafe_at.push(value.span.start);
+                    }
                     if matches!(d, Ty::Sized(_)) || (unseen && checked && !proven) {
                         let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
                         self.resolutions.push(Resolution::Insert {
@@ -4446,7 +4969,7 @@ impl<'a> Ck<'a> {
                         // for what reads it earlier in the text.
                         self.doubt(n);
                         if var.decl != 0 {
-                            self.doubts.insert(var.decl);
+                            self.doubts.insert(Doubt::Of(var.decl));
                         } else {
                             self.unsafe_at.push(value.span.start);
                         }
@@ -4556,13 +5079,10 @@ impl<'a> Ck<'a> {
                     let holder = strip_opt(&ot);
                     let want = match &holder {
                         Ty::Map(el) => Some((**el).clone()),
-                        Ty::Record(r, _) => self
-                            .prog
-                            .records
-                            .get(r)
-                            .filter(|rd| rd.generics.is_empty())
-                            .and_then(|rd| rd.fields.iter().find(|(f, _)| f == name))
-                            .map(|(_, t)| t.clone()),
+                        Ty::Record(r, args) => self.prog.records.get(r).and_then(|rd| {
+                            let (_, t) = rd.fields.iter().find(|(f, _)| f == name)?;
+                            Some(subst(t, &rd.generics, &given(&rd.generics, args)))
+                        }),
                         _ => None,
                     };
                     self.written_into(
@@ -4664,10 +5184,37 @@ impl<'a> Ck<'a> {
                 Ty::Text
             }
             ExprKind::Ident(n) => {
-                if self.find_var(n).is_none() && self.fn_named(n).is_some() {
+                let of = self.find_var(n).and_then(|v| v.param_of);
+                if let Some((at, i)) = of {
+                    // Whoever has it now may call it with anything.
+                    let called = self.callee == Some(e.span.start);
+                    if !called && !self.handed.contains(&e.span.start) {
+                        self.doubts.insert(Doubt::Called(at, i));
+                    }
+                }
+                if let Some(s) = self.fn_named(n).filter(|_| self.find_var(n).is_none()) {
                     // A function named as a value: whoever calls it may hand
-                    // it anything, so what is named is its door.
+                    // it anything, so what is named is its door. A door can't
+                    // tell whether a list and what goes into it are of one
+                    // type.
+                    if Self::writes_what_it_cannot_tell(s) {
+                        self.unsafe_at.push(e.span.start);
+                    }
                     self.fn_use(n, e, true);
+                } else if self.callee != Some(e.span.start) {
+                    // Another file's, or that file itself.
+                    let of = self.scope_of(n) == Some(0);
+                    let risky =
+                        |s: &types::FnSig| s.proven.endless || Self::writes_what_it_cannot_tell(s);
+                    let within = |(f, s): (&String, &types::FnSig)| {
+                        let of_it = f
+                            .strip_prefix(n.as_str())
+                            .is_some_and(|f| f.starts_with('.'));
+                        (f == n || of_it) && risky(s)
+                    };
+                    if of && self.prog.module_fns.iter().any(within) {
+                        self.unsafe_at.push(e.span.start);
+                    }
                 }
                 self.lookup(n)
             }
@@ -4795,7 +5342,21 @@ impl<'a> Ck<'a> {
             ExprKind::Member {
                 object, name, safe, ..
             } => {
+                let of_a_module = match &object.kind {
+                    ExprKind::Ident(m) => self.prog.module_fns.get(&format!("{m}.{name}")),
+                    _ => None,
+                };
+                if let Some(s) = of_a_module {
+                    // Named, and not all of the file it is in. A `use` that
+                    // names it calls nothing.
+                    let bound = self.brought.values().any(|(end, _)| *end == e.span.end);
+                    if !bound && (s.proven.endless || Self::writes_what_it_cannot_tell(s)) {
+                        self.unsafe_at.push(e.span.start);
+                    }
+                    self.callee = Some(object.span.start);
+                }
                 let ot = self.infer(object);
+                self.callee = None;
                 if !*safe {
                     self.must_be_value(object, &ot, "its field is read", e.span);
                 }
@@ -4843,6 +5404,7 @@ impl<'a> Ck<'a> {
             ExprKind::Lambda { params, body } => {
                 let declared = self.prog.lambdas.get(&e.span.start);
                 let wanted = self.pack_params.take();
+                let proven = self.pack_proven.take();
                 // A function value runs when it is called: a name it reads
                 // that is assigned anywhere may be null again by then.
                 let outside = self.flow();
@@ -4859,8 +5421,12 @@ impl<'a> Ck<'a> {
                     let t = t.unwrap_or(Ty::Any);
                     ptys.push(t.clone());
                     self.define(p, t, true, annotated);
-                    // Whoever calls the function value hands it this.
-                    self.doubt(p);
+                    // Whoever calls the function value hands it this: a value
+                    // proven to be of the type, or anything.
+                    let handed = proven.as_ref().and_then(|ps| ps.get(i));
+                    if !handed.is_some_and(|h| proves(h, &self.lookup(p))) {
+                        self.doubt(p);
+                    }
                     self.know_name(
                         known::Name::Param {
                             function: e.span.start,
@@ -4873,6 +5439,7 @@ impl<'a> Ck<'a> {
                     LambdaBody::Expr(x) => {
                         self.ctx.push(FnCtx {
                             name: "pack".into(),
+                            at: None,
                             ret: None,
                             coughs: vec![],
                             try_depth: 1,
@@ -4880,6 +5447,8 @@ impl<'a> Ck<'a> {
                         });
                         let r = self.infer(x);
                         self.ctx.pop();
+                        let out = self.way_out(x, &r);
+                        self.pack_gives(e.span.start, vec![out], true);
                         r
                     }
                     LambdaBody::Block(b) => {
@@ -4887,13 +5456,16 @@ impl<'a> Ck<'a> {
                         self.closure_assigned.extend(names);
                         self.ctx.push(FnCtx {
                             name: "pack".into(),
+                            at: None,
                             ret: None,
                             coughs: vec![],
                             try_depth: 1,
-                            outs: None,
+                            outs: Some(Vec::new()),
                         });
                         self.stmts(&b.stmts);
-                        self.ctx.pop();
+                        let outs = self.ctx.pop().and_then(|c| c.outs).unwrap_or_default();
+                        let ends = ends(&b.stmts, Some(&self.exits));
+                        self.pack_gives(e.span.start, outs, ends);
                         Ty::Any
                     }
                 };
@@ -5129,6 +5701,13 @@ impl<'a> Ck<'a> {
         mut binds: HashMap<String, Ty>,
     ) -> Ty {
         let soft = self.soft.take();
+        let honest = std::mem::take(&mut self.honest);
+        let with_items = std::mem::take(&mut self.with_items);
+        let honest = |i: usize| with_items || honest.get(i).copied().unwrap_or(false);
+        // Names handed on to an honest parameter, for as long as they are read.
+        let handed = args.iter().enumerate().filter(|(i, _)| honest(*i));
+        let handed: Vec<usize> = handed.map(|(_, a)| a.span.start).collect();
+        self.handed.extend(&handed);
         // What the receiver fixed (`T` of a `List<T>`) is not widened by an
         // argument: `xs.push("x")` does not make a `List<Int>` hold a text.
         let preset = binds.clone();
@@ -5145,8 +5724,15 @@ impl<'a> Ck<'a> {
             }
         }
         binds.extend(preset.clone());
+        let items = with_items.then_some(&preset);
         for i in 0..args.len() {
             if read[i].is_none() {
+                if honest(i) {
+                    // Whoever only calls it doesn't keep it.
+                    self.stays.insert(args[i].span.start);
+                }
+                // What it is called with, if the arguments read so far tell.
+                self.pack_proven = self.called_with(i, params, gens, args, &read, honest(i), items);
                 if let Some(Ty::Fn(ps, _)) = params.get(i).or(rest).map(|p| subst(p, gens, &binds))
                 {
                     self.pack_params = Some(
@@ -5157,6 +5743,40 @@ impl<'a> Ck<'a> {
                 }
                 read[i] = Some(self.infer(&args[i]));
             }
+        }
+        self.handed.retain(|at| !handed.contains(at));
+        for (i, a) in args.iter().enumerate() {
+            let ExprKind::Ident(n) = &a.kind else {
+                continue;
+            };
+            // Is it only called with what its own parameters take?
+            let with = self.called_with(i, params, gens, args, &read, honest(i), items);
+            let fits = |own: &[Option<&Ty>]| {
+                with.as_ref().is_some_and(|with| {
+                    let mut each = with.iter().zip(own);
+                    with.len() == own.len()
+                        && each.all(|(t, own)| own.is_none_or(|own| proves(t, own)))
+                })
+            };
+            if let Some(v) = self.find_var(n) {
+                // A parameter handed on, to somebody who calls it.
+                if let (Ty::Fn(own, _), Some((at, of))) = (&v.ty, v.param_of) {
+                    if !fits(&own.iter().map(Some).collect::<Vec<_>>()) {
+                        self.doubts.insert(Doubt::Called(at, of));
+                    }
+                }
+                continue;
+            }
+            // A function of the file then goes itself, and not its door.
+            let own = self.fn_named(n).filter(|s| s.generics.is_empty());
+            let straight = own.is_some_and(|s| {
+                let own: Vec<_> = s.params.iter().map(|p| p.ty.as_ref()).collect();
+                fits(&own)
+            });
+            match straight {
+                true => self.straight.insert(a.span.start),
+                false => self.straight.remove(&a.span.start),
+            };
         }
         let arg_tys: Vec<Ty> = read.into_iter().flatten().collect();
         for (a, t) in args.iter().zip(&arg_tys) {
@@ -5192,9 +5812,19 @@ impl<'a> Ck<'a> {
         self.last_binds = binds.clone();
         for (i, t) in arg_tys.iter().enumerate() {
             if let Some(p) = params.get(i).or(rest) {
-                let held = matches!(p, Ty::Param(g) if preset.contains_key(g));
+                // What goes into what it is called on: one, or a list of them.
+                let many = what == ".extend";
+                let held = match p {
+                    Ty::ListView(of) if many => &**of,
+                    p => p,
+                };
+                let held = matches!(held, Ty::Param(g) if preset.contains_key(g));
                 let p = subst(p, gens, &binds);
-                if held && !self.proven_value(&args[i], t, &p) {
+                let anything = match &p {
+                    Ty::ListView(of) if many => **of == Ty::Any,
+                    p => *p == Ty::Any,
+                };
+                if held && !anything && !self.proven_value(&args[i], t, &p) {
                     // `xs.push(v)` with a `v` that is not proven to be what
                     // the list holds.
                     self.unsafe_at.push(args[i].span.start);
@@ -5207,6 +5837,153 @@ impl<'a> Ck<'a> {
             }
         }
         subst(ret, gens, &binds)
+    }
+
+    /// The types of what the function handed for the `i`th parameter is called
+    /// with, where that parameter is `honest` ([`Doubt::Called`]) and the
+    /// arguments `read` so far prove what the type parameters are, or the
+    /// `items` do that a method of cig's calls it with.
+    #[allow(clippy::too_many_arguments)]
+    fn called_with(
+        &self,
+        i: usize,
+        params: &[Ty],
+        gens: &[String],
+        args: &[Expr],
+        read: &[Option<Ty>],
+        honest: bool,
+        items: Option<&HashMap<String, Ty>>,
+    ) -> Option<Vec<Ty>> {
+        let p = params.get(i).filter(|_| honest)?;
+        let each = params.iter().zip(args).zip(read);
+        let told = match items {
+            // What isn't the list's is an `Any`.
+            Some(items) => items.clone(),
+            None => self.told(gens, each.map(|((p, a), t)| (p, t.as_ref(), a)))?,
+        };
+        match subst(p, gens, &told) {
+            Ty::Fn(ps, _) => Some(ps),
+            _ => None,
+        }
+    }
+
+    /// A call of a function whose arguments were just read: is each that names a
+    /// type parameter proven, for one type of the caller's? Then the function
+    /// does with them what the caller's types allow, for it knows nothing of a
+    /// `T` but that it is one (docs/decisions/0004, point 1). A call that is
+    /// not proven can have a value put into a list, a map or a record of the
+    /// caller's whose type does not say so: the program keeps every check.
+    fn sound_call(
+        &mut self,
+        sig: &types::FnSig,
+        gens: &[String],
+        params: &[Ty],
+        args: &[Expr],
+        at: usize,
+    ) -> bool {
+        if gens.is_empty() {
+            return true;
+        }
+        let whole = (args.len() == params.len() && self.last_args.len() == args.len())
+            .then(|| {
+                let each = params.iter().zip(&self.last_args).zip(args);
+                self.told(gens, each.map(|((p, t), a)| (p, Some(t), a)))
+            })
+            .flatten();
+        let sound = whole.is_some();
+        self.last_told = whole.unwrap_or_default();
+        let into = |(p, a): (&types::Param, &Expr)| {
+            p.mode != types::Mode::Borrow
+                && p.ty
+                    .as_ref()
+                    .is_some_and(|t| can_be_written(t) && mentions(t, gens))
+                && !is_fresh(a)
+        };
+        if !sound && sig.params.iter().zip(args).any(into) {
+            self.unsafe_at.push(at);
+        }
+        sound
+    }
+
+    /// What the type parameters `gens` are, where every value given for a type
+    /// that names one is proven to be of it: each value with the type it is for
+    /// and its own (`None`: a `pack` that is not read yet). The ones that say
+    /// what a parameter is go first; an empty list, or one of `null`s, says
+    /// nothing and fits any. Then what functions are proven to give. A parameter
+    /// nothing told is a [`Ty::Never`], and one that some function gives, not
+    /// proven to be of a type, is an `Any`.
+    fn told<'e>(
+        &self,
+        gens: &[String],
+        each: impl Iterator<Item = (&'e Ty, Option<&'e Ty>, &'e Expr)>,
+    ) -> Option<HashMap<String, Ty>> {
+        let (functions, values): (Vec<_>, Vec<_>) = each
+            .filter(|(p, ..)| mentions(p, gens))
+            .partition(|(p, ..)| matches!(p, Ty::Fn(..)));
+        let mut by_values = HashMap::new();
+        for (p, t, _) in &values {
+            if let Some(t) = t.filter(|t| !any_within(t)) {
+                unify(p, t, gens, &mut by_values);
+            }
+        }
+        if by_values.values().any(any_within) {
+            return None;
+        }
+        let mut binds = HashMap::new();
+        let mut free = Vec::new();
+        for (p, t, e) in &functions {
+            let Ty::Fn(_, wanted) = p else { continue };
+            let given = t.and_then(|_| self.proven_to_give(e));
+            match given.filter(|t| !any_within(t)) {
+                Some(t) => unify(wanted, &t, gens, &mut binds),
+                None => free.extend(gens.iter().filter(|g| {
+                    let one = std::slice::from_ref(*g);
+                    mentions(wanted, one)
+                })),
+            }
+        }
+        for t in binds.values_mut().filter(|t| any_within(t)) {
+            *t = Ty::Any;
+        }
+        binds.extend(free.into_iter().map(|g| (g.clone(), Ty::Any)));
+        // What a value says is so, and a function has to keep to it
+        // ([`Ck::functions_handed`]).
+        binds.extend(by_values);
+        for g in gens {
+            binds.entry(g.clone()).or_insert(Ty::Never);
+        }
+        let fits = |(p, t, e): &(&Ty, Option<&Ty>, &Expr)| {
+            t.is_none_or(|t| self.proven_value(e, t, &subst(p, gens, &binds)))
+        };
+        (values.iter().all(fits) && functions.iter().all(fits)).then_some(binds)
+    }
+
+    /// Is `s` a function that is handed a list, a map or a record of a type
+    /// parameter it may write to?
+    fn writes_what_it_cannot_tell(s: &types::FnSig) -> bool {
+        let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
+        s.params.iter().any(|p| {
+            p.mode != types::Mode::Borrow
+                && p.ty
+                    .as_ref()
+                    .is_some_and(|t| can_be_written(t) && mentions(t, &gens))
+        })
+    }
+
+    /// Another file's function of that name, that `use` brought.
+    fn imported(&self, n: &str) -> Option<&types::FnSig> {
+        (self.scope_of(n) == Some(0))
+            .then(|| self.prog.module_fns.get(n))
+            .flatten()
+    }
+
+    /// Where the function a name means here is declared.
+    fn fn_at(&self, n: &str) -> Option<usize> {
+        self.blocks
+            .iter()
+            .rev()
+            .find_map(|b| b.pulls.get(n))
+            .copied()
     }
 
     fn apply_sig(
@@ -5233,8 +6010,15 @@ impl<'a> Ck<'a> {
 
     fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Ty {
         let prog = self.prog;
+        self.given.remove(&(span.start, span.end));
         if matches!(&callee.kind, ExprKind::Ident(n) if n == "exit") && self.is_cigs("exit") {
             self.exits.insert(callee.span.start);
+        }
+        if let (ExprKind::Ident(n), Some(a)) = (&callee.kind, args.first()) {
+            // The lowering's own checks only look at what they are handed.
+            if n == "_cg_fits" || n == "_cg_why" {
+                self.handed.insert(a.span.start);
+            }
         }
         // The lowering turns `str(` into its own `_cg_show(` wherever a file
         // shows a record or an enum, without knowing what `str` names where
@@ -5342,6 +6126,12 @@ impl<'a> Ck<'a> {
                     let gens: Vec<String> = s.generics.iter().map(|g| g.0.clone()).collect();
                     let params = Self::sig_params(&s);
                     let ret = s.ret.clone().unwrap_or(Ty::Any);
+                    let place = self.fn_at(name).filter(|_| !self.unsure(name));
+                    let honest = |i: usize| {
+                        matches!(params[i], Ty::Fn(..))
+                            && place.is_some_and(|at| !self.in_doubt(Doubt::Called(at, i)))
+                    };
+                    self.honest = (0..params.len()).map(honest).collect();
                     let t = self.apply(
                         name,
                         &gens,
@@ -5356,11 +6146,36 @@ impl<'a> Ck<'a> {
                     self.check_bounds(&shown_name(name), &s, span, true);
                     // A value the checker cannot see is checked where it is
                     // passed, so a bad one coughs on the caller's line.
-                    let direct = gens.is_empty() && args.len() == params.len();
+                    let sound = self.sound_call(&s, &gens, &params, args, callee.span.start);
+                    if !sound {
+                        // It may call what it was handed with anything.
+                        for a in args {
+                            if let ExprKind::Ident(n) = &a.kind {
+                                let of = self.find_var(n).and_then(|v| v.param_of);
+                                self.doubts.extend(of.map(|(at, i)| Doubt::Called(at, i)));
+                            }
+                        }
+                    }
+                    let binds = std::mem::take(&mut self.last_told);
+                    if let Some(at) = self.fn_at(name) {
+                        // Then the function tests what it gets from one, or
+                        // rests nothing on it.
+                        let may_not = self.functions_that_may_not(&params, &gens, &binds, args);
+                        let gives = may_not.into_iter().map(|i| Doubt::Gives(at, i));
+                        self.doubts.extend(gives);
+                    }
+                    let direct = sound && args.len() == params.len();
+                    if direct && !gens.is_empty() && mentions(&ret, &gens) {
+                        let gives = subst(&ret, &gens, &binds);
+                        let at = self.fn_at(name).filter(|_| !any_within(&gives));
+                        if at.is_some_and(|at| !self.in_doubt(Doubt::Of(at))) {
+                            self.given.insert((span.start, span.end), gives);
+                        }
+                    }
                     if direct {
                         let tys = std::mem::take(&mut self.last_args);
                         for (i, (a, at)) in args.iter().zip(&tys).enumerate() {
-                            let want = &params[i];
+                            let want = &subst(&params[i], &gens, &binds);
                             // An `Any` is checked here today. A value whose
                             // type the checker has only on a built-in's word,
                             // or a `List<Any>` for a `List<Int>`, is checked
@@ -5400,42 +6215,38 @@ impl<'a> Ck<'a> {
             // the bounds it asks of what this call gives it (#68). The name
             // is the one `use` bound when it is the file's own and nothing
             // nearer has it.
-            if self.scope_of(name) == Some(0) {
-                if let Some(sig) = prog
-                    .module_fns
-                    .get(name)
-                    .filter(|s| !s.generics.is_empty())
-                    .cloned()
-                {
-                    self.infer(callee);
-                    let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
-                    let params = Self::sig_params(&sig);
-                    let ret = sig.ret.clone().unwrap_or(Ty::Any);
-                    let t = self.apply(
-                        name,
-                        &gens,
-                        &params,
-                        0,
-                        None,
-                        &ret,
-                        args,
-                        span,
-                        HashMap::new(),
-                    );
-                    self.check_bounds(name, &sig, span, false);
-                    return t;
-                }
+            if let Some(sig) = self.imported(name).cloned() {
+                self.callee = Some(callee.span.start);
+                self.infer(callee);
+                self.callee = None;
+                let itself = (callee.span, format!("__cg_o_{name}"));
+                return self.module_call(name, &sig, args, span, itself);
             }
         }
+        self.callee = Some(callee.span.start);
         let ct = self.infer(callee);
+        self.callee = None;
+        let of = match &callee.kind {
+            ExprKind::Ident(n) => self.find_var(n).and_then(|v| v.param_of),
+            _ => None,
+        };
         if let Ty::Fn(ps, r) = ct {
             let what = if let ExprKind::Ident(n) = &callee.kind {
                 n.clone()
             } else {
                 "this function".to_string()
             };
-            return self.apply(&what, &[], &ps, 0, None, &r, args, span, HashMap::new());
+            let t = self.apply(&what, &[], &ps, 0, None, &r, args, span, HashMap::new());
+            let each = || args.iter().zip(&self.last_args).zip(&ps);
+            let proven = args.len() == ps.len()
+                && self.last_args.len() == args.len()
+                && each().all(|((a, t), p)| self.proven_value(a, t, p));
+            if let Some((at, i)) = of.filter(|_| !proven) {
+                self.doubts.insert(Doubt::Called(at, i));
+            }
+            return t;
         }
+        self.doubts.extend(of.map(|(at, i)| Doubt::Called(at, i)));
         for a in args {
             self.infer(a);
         }
@@ -5941,39 +6752,55 @@ impl<'a> Ck<'a> {
                 {
                     self.loose.insert((span.start, span.end));
                 }
+                if names_a_parameter(&want) && !self.proven_value(v, t, &want) {
+                    // Nor does any check here say it is a `T` of the function
+                    // around.
+                    self.loose.insert((span.start, span.end));
+                }
             }
-            // A record written out with every field, in the record's order,
-            // is the map `_cg_record` makes of it, one key after another: as
-            // a map written out it has one shape wherever it is made. A
-            // field that is not proven is checked where it is given, by the
-            // words `_cg_record` would have used. Anything else (a field
-            // left to its default, another order, type parameters) goes
-            // through the constructor as before.
-            let whole = !dynamic
-                && gens.is_empty()
-                && !vals.is_empty()
-                && vals.len() == rd.fields.len()
-                && vals
-                    .iter()
-                    .zip(&rd.fields)
-                    .all(|((n, _, _), (f, _))| n == f)
-                && self.diags.len() == said;
-            if whole {
-                let open: Vec<(&Expr, Ty, String)> = vals
-                    .iter()
-                    .zip(&rd.fields)
-                    .filter(|((_, t, v), (_, want))| {
-                        crate::lower::ty::checks(want)
-                            && !needs_check(t, want)
-                            && !self.proven_value(v, t, want)
-                    })
-                    .map(|((n, _, v), (_, want))| (*v, want.clone(), format!("{}.{n}", rd.name)))
-                    .collect();
-                if open.is_empty() || self.stmt_end.is_some() {
-                    for (v, want, what) in open {
-                        self.check_at(v, &want, &what, true);
-                    }
-                    let (start, end) = self.bare(span);
+            if !gens.is_empty() {
+                let each = vals.iter().filter_map(|(n, t, v)| {
+                    let (_, fty) = rd.fields.iter().find(|(f, _)| f == n)?;
+                    Some((fty, Some(t), *v))
+                });
+                if let Some(told) = self.told(&gens, each) {
+                    let args = gens.iter().map(|g| told[g].clone()).collect();
+                    let made = Ty::Record(rd.name.clone(), args);
+                    self.given.insert((span.start, span.end), made);
+                }
+            }
+            // The constructor makes a map with every field in the record's
+            // order, and tests each. Here a field that is not proven is
+            // checked where it is given, by the same words (one that names a
+            // type parameter was, above), so nothing is left to test: written
+            // out in that order, the record is the map, with one shape
+            // wherever it is made. One in another order, or with a field left
+            // to its default (which is a value written out), is only put
+            // together ([`crate::lower::shapes::put_together`]).
+            let open: Vec<(&Expr, Ty, String)> = vals
+                .iter()
+                .filter_map(|(n, t, v)| {
+                    let (_, want) = rd.fields.iter().find(|(f, _)| f == n)?;
+                    let open = crate::lower::ty::checks(want)
+                        && !mentions(want, &gens)
+                        && !needs_check(t, want)
+                        && !self.proven_value(v, t, want);
+                    open.then(|| (*v, want.clone(), format!("{}.{n}", rd.name)))
+                })
+                .collect();
+            let fine = !dynamic && self.diags.len() == said;
+            if fine && (open.is_empty() || self.stmt_end.is_some()) {
+                for (v, want, what) in open {
+                    self.check_at(v, &want, &what, true);
+                }
+                let in_order = vals.len() == rd.fields.len()
+                    && !vals.is_empty()
+                    && vals
+                        .iter()
+                        .zip(&rd.fields)
+                        .all(|((n, _, _), (f, _))| n == f);
+                let (start, end) = self.bare(span);
+                if in_order {
                     self.elide.push(Resolution::Rename {
                         start,
                         end: args[0].span.start + 1,
@@ -5984,6 +6811,15 @@ impl<'a> Ck<'a> {
                         end,
                         text: String::new(),
                     });
+                } else {
+                    let callee = format!("_cg_new_{}", rd.name);
+                    if self.text.get(start..start + callee.len()) == Some(&callee) {
+                        self.elide.push(Resolution::Rename {
+                            start,
+                            end: start + callee.len(),
+                            text: format!("_cg_put_{}", rd.name),
+                        });
+                    }
                 }
             }
         } else {
@@ -6285,6 +7121,7 @@ impl<'a> Ck<'a> {
 
     fn method(&mut self, receiver: &Expr, name: &str, args: &[Expr], safe: bool, span: Span) -> Ty {
         let prog = self.prog;
+        self.given.remove(&(span.start, span.end));
         // `fs.size(p)`: a stdlib module call
         if let ExprKind::Ident(m) = &receiver.kind {
             if self.find_var(m).is_none() && stdlib::is_module(m) {
@@ -6303,28 +7140,20 @@ impl<'a> Ck<'a> {
         // `plan.f(x)` for `use tools.plan`: the module's signature.
         if let ExprKind::Ident(l) = &receiver.kind {
             if let Some(sig) = prog.module_fns.get(&format!("{l}.{name}")).cloned() {
+                self.callee = Some(receiver.span.start);
                 self.infer(receiver);
-                let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
-                let params = Self::sig_params(&sig);
-                let ret = sig.ret.clone().unwrap_or(Ty::Any);
+                self.callee = None;
                 let what = format!("{l}.{name}");
-                let t = self.apply(
-                    &what,
-                    &gens,
-                    &params,
-                    0,
-                    None,
-                    &ret,
-                    args,
-                    span,
-                    HashMap::new(),
-                );
-                self.check_bounds(&what, &sig, span, false);
+                let itself = (receiver.span, format!("__cg_o_{l}"));
+                let t = self.module_call(&what, &sig, args, span, itself);
                 return if safe { opt(t) } else { t };
             }
         }
         let rt = self.infer(receiver);
-        if crate::effects::MUTATORS.contains(&name) && has_any(&strip_opt(&rt)) {
+        if crate::effects::MUTATORS.contains(&name)
+            && has_any(&strip_opt(&rt))
+            && !self.only_here(receiver.span.start)
+        {
             // A write through an `Any`, or into a list of `Any`.
             self.unsafe_at.push(receiver.span.start);
         }
@@ -6415,8 +7244,24 @@ impl<'a> Ck<'a> {
                 }
                 _ => {}
             }
+            if name == "inc" && !matches!(&recv, Ty::Map(v) if matches!(**v, Ty::Int | Ty::Float)) {
+                // A key that isn't there yet gets a number, whatever the map
+                // is said to hold.
+                self.unsafe_at.push(receiver.span.start);
+            }
             self.soft = self.soft_target(receiver);
+            self.with_items = matches!(recv, Ty::List(_) | Ty::ListView(_))
+                && CALLS_WITH_ITEMS.contains(&name)
+                && self.trusted(receiver);
+            let mapped = self.with_items && name == "map";
             let t = self.apply_sig(&format!(".{name}"), &s, args, span, binds);
+            if let Some(of) = args.first().filter(|_| mapped) {
+                // A list of what the function gives, one for each item.
+                if let Some(of) = self.proven_to_give(of).filter(|t| !any_within(t)) {
+                    let gives = Ty::List(Box::new(of));
+                    self.given.insert((span.start, span.end), gives);
+                }
+            }
             self.own_order(receiver, &recv, name, args, safe, span);
             t
         } else {
@@ -6444,6 +7289,11 @@ impl<'a> Ck<'a> {
                     }
                     _ => false,
                 };
+                if matches!(&recv, Ty::List(_) | Ty::ListView(_) | Ty::Map(_)) {
+                    // One this checker holds no signature for may write
+                    // anything into the list or the map.
+                    self.unsafe_at.push(receiver.span.start);
+                }
                 if none {
                     self.err(
                         "E1313",

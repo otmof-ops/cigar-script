@@ -108,7 +108,7 @@ impl Analysis {
         let mut bind = HashMap::new();
         if let Some(map) = &checked.map {
             for (k, ty) in &checked.program.bindings {
-                if let Some(o) = map.original(*k) {
+                if let Some(o) = map.declared(*k) {
                     bind.insert(o, ty.clone());
                 }
             }

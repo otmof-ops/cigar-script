@@ -23,9 +23,163 @@
 //!   checks out, and a program that keeps every check keeps the name.
 //! - `_cg_rdescs()` and `_cg_edescs()`: the same as tables, read only when a
 //!   value did not fit, to name the path to the part that does not.
+//!
+//! A value of a type that holds itself has no last part: a tree whose nodes
+//! know their parent leads back to where the test began, and a list of links
+//! can be longer than a call can go deep. Such a type is [`endless`], and a
+//! program that would have to test one keeps every check.
 
 use super::ty;
 use crate::types::{Program, Ty};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The records and enums whose value can hold another of its own type, and
+/// those that hold one of these.
+pub fn endless(prog: &Program) -> BTreeSet<&str> {
+    let mut holds: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (name, r) in &prog.records {
+        let parts = holds.entry(name).or_default();
+        r.fields.iter().for_each(|(_, t)| named_in(t, parts));
+    }
+    for (name, e) in &prog.enums {
+        let parts = holds.entry(name).or_default();
+        let fields = e.variants.iter().flat_map(|v| &v.fields);
+        fields.for_each(|(_, t)| named_in(t, parts));
+    }
+    // What a part holds is held too, until nothing is new.
+    loop {
+        let further: BTreeMap<&str, BTreeSet<&str>> = holds
+            .iter()
+            .map(|(name, parts)| {
+                let theirs = parts.iter().filter_map(|p| holds.get(p)).flatten();
+                (*name, parts.iter().chain(theirs).copied().collect())
+            })
+            .collect();
+        if further == holds {
+            break;
+        }
+        holds = further;
+    }
+    let itself = |name: &str| holds.get(name).is_some_and(|parts| parts.contains(name));
+    let ends = |(name, parts): &(&&str, &BTreeSet<&str>)| {
+        !itself(name) && !parts.iter().any(|part| itself(part))
+    };
+    let all = holds.iter().filter(|held| !ends(held));
+    all.map(|(name, _)| *name).collect()
+}
+
+/// The records and enums a test of a `t` looks into, by what is written of it.
+fn named_in<'p>(t: &'p Ty, names: &mut BTreeSet<&'p str>) {
+    match t {
+        Ty::Record(n, args) | Ty::Enum(n, args) => {
+            names.insert(n);
+            args.iter().for_each(|a| named_in(a, names));
+        }
+        Ty::Opt(of) | Ty::List(of) | Ty::ListView(of) | Ty::Map(of) => named_in(of, names),
+        _ => {}
+    }
+}
+
+/// The doors in `text`: the function each belongs to, and where it stands.
+fn doors(text: &str) -> Vec<(&str, std::ops::Range<usize>)> {
+    let door = |(at, head): (usize, &str)| {
+        let from = at + head.len();
+        let rest = &text[from..];
+        let (name, more) = rest.split_once('(')?;
+        let (params, _) = more.split_once(')')?;
+        let last = format!("snuff {name}({params}) }}");
+        let end = from + rest.find(&last)? + last.len();
+        Some((name, at..end))
+    };
+    let heads = text.match_indices("pull __cg_door_");
+    heads.filter_map(door).collect()
+}
+
+/// Would the door of the function `name` in `text` test a value of an
+/// [`endless`] type?
+pub fn door_is_endless(prog: &Program, text: &str, name: &str) -> bool {
+    let door = doors(text).into_iter().find(|(n, _)| *n == name);
+    door.is_some_and(|(_, at)| tests_one(prog, &text[at]))
+}
+
+/// Does `text`, a file as it runs with its proven checks left out, still
+/// test a value of an [`endless`] type? `text` is the file's own part, ahead
+/// of what the lowering appends. The door of a function it exports is there
+/// for others: whoever goes through one asks [`door_is_endless`].
+pub fn tests_endless(prog: &Program, text: &str) -> bool {
+    let mut own = String::with_capacity(text.len());
+    let mut from = 0;
+    for (name, at) in doors(text) {
+        if text.matches(&format!("__cg_door_{name}")).count() == 1 {
+            own.push_str(&text[from..at.start]);
+            from = at.end;
+        }
+    }
+    own.push_str(&text[from..]);
+    tests_one(prog, &own)
+}
+
+fn tests_one(prog: &Program, text: &str) -> bool {
+    let endless = endless(prog);
+    // An interface's method is found by testing for each type it is written
+    // for.
+    let found_by_test = prog.impls.iter().any(|i| {
+        let mut names = BTreeSet::new();
+        named_in(&i.for_ty, &mut names);
+        names.iter().any(|n| endless.contains(n))
+    });
+    if found_by_test && text.contains("_cg_dispatch_") {
+        return true;
+    }
+    endless.iter().any(|n| {
+        // A descriptor; a test that picks an `impl`; and the functions that
+        // make one and test what of.
+        [
+            format!("name: \"{n}\""),
+            format!("_cg_whole_record(self, \"{n}\""),
+            format!("_cg_whole_enum(self, \"{n}\""),
+            format!("_cg_new_{n}("),
+            format!("_cg_named_{n}_"),
+        ]
+        .iter()
+        .any(|test| text.contains(test.as_str()))
+            || prog.enums.get(*n).is_some_and(|e| {
+                let made = |v: &crate::types::Variant| {
+                    !v.fields.is_empty() && text.contains(&format!("_cg_{n}_{}(", v.name))
+                };
+                e.variants.iter().any(made)
+            })
+    })
+}
+
+/// The functions that make a record of fields that are proven, each written if
+/// `used` says so: one the call leaves out has its default, and they go in the
+/// order the record declares, whatever order they were written in.
+pub fn put_together(prog: &Program, used: impl Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    for (name, r) in &prog.records {
+        let f = format!("_cg_put_{name}");
+        if !used(&f) {
+            continue;
+        }
+        let mut body = String::new();
+        for (field, value, _) in &r.defaults {
+            body.push_str(&format!(
+                "if not _cg_has(f, \"{field}\") {{ f[\"{field}\"] = {value} }}; "
+            ));
+        }
+        let all: Vec<String> = r
+            .fields
+            .iter()
+            .map(|(x, _)| format!(", {x}: f.{x}"))
+            .collect();
+        out.push_str(&format!(
+            "pull {f}(f) {{ {body}snuff {{__record: \"{name}\"{}}} }}\n",
+            all.concat()
+        ));
+    }
+    out
+}
 
 /// The function that tests a whole `t`, and the arguments of `t` as it
 /// takes them, when `t` is a record or an enum the program declares.

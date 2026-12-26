@@ -13,7 +13,7 @@ mod impls;
 mod json;
 mod keyed;
 mod program;
-mod shapes;
+pub(crate) mod shapes;
 mod standard;
 pub use impls::SELF;
 pub use program::SHARED;
@@ -149,7 +149,7 @@ pub enum Export {
     Interface,
     Record,
     Enum,
-    Function(FnSig),
+    Function(Box<FnSig>),
     Value,
 }
 
@@ -1485,6 +1485,7 @@ impl<'a> L<'a> {
             coughs,
             public: false,
             at: self.at_of(p, pc),
+            proven: Default::default(),
         };
         Some((sig, j))
     }
@@ -3921,7 +3922,7 @@ impl<'a> L<'a> {
                 if let Export::Function(sig) = k {
                     self.prog
                         .module_fns
-                        .insert(format!("{local}.{n}"), sig.clone());
+                        .insert(format!("{local}.{n}"), (**sig).clone());
                 }
             }
             for n in &names {
@@ -3929,7 +3930,7 @@ impl<'a> L<'a> {
                     // A type: its constructor is global, nothing to bind.
                     Some(Export::Interface | Export::Record | Export::Enum) => {}
                     Some(Export::Function(sig)) => {
-                        self.prog.module_fns.insert(n.clone(), sig.clone());
+                        self.prog.module_fns.insert(n.clone(), (**sig).clone());
                         let off = text.len() + 2;
                         text.push_str(&format!("; stick {n} = {local}.{n}"));
                         if sig.generics.is_empty() {
@@ -4279,10 +4280,11 @@ impl<'a> L<'a> {
         // the helpers files share.
         text.push_str(&whole.text(&self.prog));
         for (fname, m) in program::reached(&self.prog, &self.opts.modules.borrow()) {
-            let (body, decls) = match &m.open {
-                Some((b, d)) if self.opts.open => (b, d),
-                _ => (&m.body, &m.decls),
+            let (body, decls, open) = match &m.open {
+                Some((b, d)) if self.opts.open => (b, d, true),
+                _ => (&m.body, &m.decls, false),
             };
+            let door = |n: &str| body.contains(&format!("pull __cg_door_{n}("));
             let exports: Vec<String> = m
                 .exports
                 .iter()
@@ -4290,18 +4292,22 @@ impl<'a> L<'a> {
                 .map(|(n, _)| {
                     // Whoever uses the module is not checked against the
                     // function's signature here: what it gets is the door.
-                    if body.contains(&format!("pull __cg_door_{n}(")) {
-                        format!("{n}: __cg_door_{n}")
-                    } else {
-                        format!("{n}: {n}")
+                    match door(n) {
+                        true => format!("{n}: __cg_door_{n}"),
+                        false => format!("{n}: {n}"),
                     }
                 })
                 .collect();
+            let mut gives = format!("{{{}}}", exports.join(", "));
+            if open {
+                // Beside the module, the functions that have a door: a call
+                // that is proven goes past it.
+                let past = m.exports.iter().filter(|(n, _)| door(n));
+                let past: Vec<String> = past.map(|(n, _)| format!("{n}: {n}")).collect();
+                gives = format!("{{doors: {gives}, itself: {{{}}}}}", past.join(", "));
+            }
             text.push_str(&format!(
-                "pull {fname}() {{\n{}\nsnuff {{{}}}\n}}\n{}",
-                body,
-                exports.join(", "),
-                decls
+                "pull {fname}() {{\n{body}\nsnuff {gives}\n}}\n{decls}"
             ));
         }
         text.push_str(PRELUDE_MARK);
@@ -4445,7 +4451,7 @@ pub fn module_names(src: &str, program: &Program) -> (Vec<(String, Export)>, Vec
         }
         declared.push(s.name.clone());
         if s.public {
-            exports.push((s.name.clone(), Export::Function(s.clone())));
+            exports.push((s.name.clone(), Export::Function(Box::new(s.clone()))));
         }
     }
     for line in src.lines() {

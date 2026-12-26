@@ -1,0 +1,13 @@
+strength medium
+# Five thousand records, each in the next, come out of an `Any`, and so does one that is in itself: a test of every part of
+# a record that can hold its own kind may never end, so none is made.
+pull loose(v: Any) -> Any { snuff v }
+record N { next: N?, at: Int }
+roll n: Any = null
+for i in 0..5000 { n = {__record: "N", next: n, at: i} }
+stick d: N = n
+exhale d.at
+roll ring: N = N { next: null, at: 7 }
+ring.next = ring
+stick same: N = loose(ring)
+exhale same.next?.at

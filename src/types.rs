@@ -231,6 +231,24 @@ pub struct FnSig {
     pub coughs: Vec<Ty>,
     pub public: bool,
     pub at: At,
+    pub proven: Proven,
+}
+
+/// What a file has proven of a function it exports, for the files that use it
+/// (decision 0004).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Proven {
+    /// Of each parameter: it is a function, and only ever called with values
+    /// proven to be of the types it takes.
+    pub calls: Vec<bool>,
+    /// The result is of the type the signature says, where that names a type
+    /// parameter: no check tells.
+    pub gives: bool,
+    /// What it is handed is tested at a door beside it, and not in it.
+    pub door: bool,
+    /// That door would look for the end of a value that may have none
+    /// ([`crate::lower::shapes::endless`]).
+    pub endless: bool,
 }
 
 /// One parameter: its name, its type if written, and its ownership mode
