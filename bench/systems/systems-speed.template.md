@@ -194,7 +194,7 @@ Packed arithmetic instructions in each program's own functions (`SPEC.md` B5), a
 
 {{table:simd}}
 
-CigarScript is not in this table: its machine code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig's own, has no vectorizer, and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/own/x64.rs`). That is a reading of its source, not a count; the count is owed. {{issue:simd}}
+CigarScript is not in this table: its machine code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig Flint, has no vectorizer, and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/flint/x64.rs`). That is a reading of its source, not a count; the count is owed. {{issue:simd}}
 
 ## The tail
 
@@ -211,7 +211,7 @@ The last column says how often the reader fell behind (two answers arrived in on
 - **The bounds checks alone,** and a program built with no step count in it (see the costs table).
 - **What CigarScript's machine code is,** instruction by instruction, and with it SIMD: the kit reads an ELF file's text and cannot read the code a CigarScript program carries.
 - **Where the tail's median goes** in a CigarScript program, and whether it has a tail of its own.
-- **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default back end.
+- **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default one, cig Flint, which is cig's own.
 - **The other strengths** as sides of their own. `types off` is the typed program with its types off; a mild version of each program was not written.
 - **The rest of the issue's list:** copying and hashing 1 GB, a compressor, an HTTP server, cig-compile compiling itself, and the libraries' own JSON and regular expressions in Rust, C++ and Zig (`serde_json`, `simdjson`, `std::regex`, `std.json`).
 - **Floating-point numbers in JSON,** and binary output.

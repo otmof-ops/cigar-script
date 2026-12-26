@@ -474,18 +474,24 @@ class Kit:
                 self.start(command, env, memory=BUILD_MEMORY, seconds=BUILD_SECONDS, tag="build-warm")
                 if os.path.exists(warm):
                     os.remove(warm)
+        # Everything once, and then everything again: a disk that is busy for a second would slow both
+        # builds of a program made one after the other, and the quicker of them would hide nothing.
+        failed = set()
         for program in self.programs:
             for side in self.sides:
                 if not self.exists(program, side):
                     continue
                 if not self.build_one(program, side, "clean"):
                     print("build failed: %s %s" % (program, side), flush=True)
-                    continue
-                if side in timed_sides:
-                    self.build_one(program, side, "again")
-                    if program in EDITED:
-                        self.build_one(program, side, "edit")
+                    failed.add((program, side))
+                elif side in timed_sides and program in EDITED:
+                    self.build_one(program, side, "edit")
             print("built %s" % program, flush=True)
+        for program in self.programs:
+            for side in timed_sides:
+                if self.exists(program, side) and (program, side) not in failed:
+                    self.build_one(program, side, "again")
+        print("built again", flush=True)
 
     # ---- inputs and expected outputs
 
