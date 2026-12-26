@@ -16,6 +16,12 @@ project follows semantic versioning.
   the same bytes, SIMD and the tail (`run.py`, by named parts; `SPEC.md` says what
   is compared and how each number is made). `report.py` renders the paper from the
   rows and `check.py` computes all of it again. Nothing in `cigar` changes.
+  - The set's first run found two costs in cig's runtime, a removal from a map
+    and a slice of a text, and cig has fixed both. `hashmap` and `k-nucleotide`
+    now run at the size the rule gives them (`SPEC.md` A4), `binary-trees` one
+    step deeper, and the paper says what the first run measured beside what a
+    run measures now. `inputs` no longer takes a FASTA file that no program
+    wrote for an input.
 
 - **The random programs make more, and a second kind says what must be
   refused (#22).** `tests/common/well_typed.rs` now also makes enums and

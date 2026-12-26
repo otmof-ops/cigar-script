@@ -65,11 +65,11 @@ Write it in all five languages with one algorithm, give it a row in `run.py`'s `
 
 ## A dry run
 
-`run.py --sizes FILE` takes its sizes from a JSON file (`{"nbody": {"small": 2000, "full": 20000}, ...}`; a program the file does not name keeps its own), and `--only` and `--sides` cut the set down. With `--rounds 2 --runs 20` the whole chain, the page included, is a few minutes plus the compilers' time. Its numbers mean nothing; it shows that every part still runs and that `check.py` still agrees.
+`run.py --sizes FILE` takes its sizes from a JSON file (`{"nbody": {"small": 2000, "full": 20000}, ...}`; a program the file does not name keeps its own), and `--only` and `--sides` cut the set down. A program that reads a FASTA file needs `fasta` named beside it in `--only`: `inputs` ends with an error when the program that writes the file is not built or writes nothing. With `--rounds 2 --runs 20` the whole chain, the page included, is a few minutes plus the compilers' time. Its numbers mean nothing; it shows that every part still runs and that `check.py` still agrees.
 
 ## The issues' numbers
 
-The template names the issue that holds each loss as `{{issue:NAME}}`. `report.py` and `check.py` fill those from `--issues FILE`, a JSON object (`{"start-up": "otmof-ops/cig-compile#36", ...}`); `run-and-render.sh` passes `bench/systems/issues.json` when it is there. Without a file the places stay as they are written, braces and all, so a page made before its issues exist cannot be taken for a finished one. The names: `native-whole`, `native-loops`, `map-removal`, `text-slice`, `peak-memory`, `start-up`, `size`, `tail`, `simd`.
+The template names the issue that holds each loss as `{{issue:NAME}}`. `report.py` and `check.py` fill those from `--issues FILE`, a JSON object (`{"start-up": "otmof-ops/cig-compile#36", ...}`); `run-and-render.sh` passes `bench/systems/issues.json` when it is there. Without a file the places stay as they are written, braces and all, so a page made before its issues exist cannot be taken for a finished one. The names: `native-whole`, `native-loops`, `map-keys`, `peak-memory`, `start-up`, `size`, `tail`, `simd`.
 
 ## A run beside an earlier one
 

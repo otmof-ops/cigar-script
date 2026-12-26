@@ -74,14 +74,14 @@ SIZES = {
     "spectral-norm": {"small": 2000, "full": 2000},
     "fannkuch-redux": {"small": 11, "full": 11},
     "mandelbrot": {"small": 4500, "full": 4500},
-    "binary-trees": {"small": 14, "full": 17},
+    "binary-trees": {"small": 16, "full": 17},
     "fasta": {"small": 3000000, "full": 3000000},
-    "k-nucleotide": {"small": 40000, "full": 500000, "input": "fasta"},
+    "k-nucleotide": {"small": 500000, "full": 500000, "input": "fasta"},
     "reverse-complement": {"small": 1500000, "full": 5000000, "input": "fasta"},
     "pidigits": {"small": 2000, "full": 2000},
     "regex-redux": {"small": 20000, "full": 200000, "input": "fasta"},
     "json": {"small": 10000, "full": 195000, "input": "json"},
-    "hashmap": {"small": 20000, "full": 1000000},
+    "hashmap": {"small": 1000000, "full": 1000000},
     "sort": {"small": 10000000, "full": 10000000},
     "ray-tracer": {"small": 360, "full": 2048},
     "tail": {"small": 100000, "full": 100000},
@@ -516,7 +516,15 @@ class Kit:
             path = os.path.join(self.dir("inputs"), "fasta-%d.txt" % n)
             made = {}
             for side in ("c", "rust"):
-                _, out, err, _ = self.start([self.exe("fasta", side), str(n)], {}, tag="input-%s" % side)
+                exe = self.exe("fasta", side)
+                if not os.path.isfile(exe):
+                    raise SystemExit("run.py: fasta %d: %s is not built; a program that reads a FASTA file needs "
+                                     "`fasta` built too (name it in --only)" % (n, exe))
+                reports, out, err, _ = self.start([exe, str(n)], {}, tag="input-%s" % side)
+                # Two programs that both wrote nothing agree as well: an input is a run that ended 0 and has bytes.
+                if not reports or reports[0]["status"] != 0 or os.path.getsize(out) == 0:
+                    raise SystemExit("run.py: fasta %d: the %s program did not write the file (%s)"
+                                     % (n, side, err.strip()[:200] or "no output"))
                 made[side] = sha256_file(out)
                 if side == "c":
                     shutil.copyfile(out, path)

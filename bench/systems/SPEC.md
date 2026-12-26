@@ -81,11 +81,9 @@ Each program has two sizes, in `run.py`'s `SIZES`; `--sizes FILE` puts others in
 
 - **`small` is the size every side runs,** so every ratio with a CigarScript side is on one size. It is chosen so that the slower of the two CigarScript sides takes one to five seconds on a quiet machine, and the C program is still millions of instructions.
 - **`full` is for the four systems languages** and their `-native` twins: about a second of C. A CigarScript side is not run at `full`.
-- **Where one size does for both** (`spectral-norm`, `fannkuch-redux`, `mandelbrot`, `fasta`, `pidigits`, `sort`) the two are equal, and "at the full size" then means that size.
-- **Three sizes are not where the rule puts them,** and each says something about cig's runtime that the paper names:
-  - `hashmap` stays at 20,000 keys, under a second: a removal from cig's map costs time in the size of the map (the `phases` part), so the program's time grows with the square of its size.
-  - `k-nucleotide` stays at a sequence of 200,000 letters (`fasta 40000`): a slice of a text reads the whole text first, so counting every window of a long text grows faster than the text.
-  - `sort` is ten million numbers, the size the issue names, on every side; CigarScript takes under a second of it.
+- **Where one size does for both** (`spectral-norm`, `fannkuch-redux`, `mandelbrot`, `fasta`, `k-nucleotide`, `pidigits`, `hashmap`, `sort`) the two are equal, and "at the full size" then means that size.
+- **One size is not where the rule puts it:** `sort` is ten million numbers, the size the issue names, on every side; CigarScript takes under a second of it.
+- **The sizes are looked at again when the toolchain changes what a program costs.** The first run held `hashmap` at 20,000 keys and `k-nucleotide` at a sequence of 100,000 letters, because a removal from cig's map cost time in the size of the map and a slice of a text read the whole text; both are fixed in cig (the paper's "What changed since the first run"), and both programs are at the rule's size now.
 
 At `small` a systems-language program can end within a few milliseconds, near what it costs to start any process (the `floor` rows). A ratio of wall times is then pulled toward 1; the ratio of instruction counts has no such floor. The paper prints both and takes its means from the instructions.
 
