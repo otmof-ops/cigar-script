@@ -1,0 +1,7 @@
+strength medium
+# expect: E1202
+# `Box` is a record of tools/boxes.cigar, which this file does not use: the
+# hint names the module (#69).
+record Holder { b: Box<Int> }
+
+exhale 1

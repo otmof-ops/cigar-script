@@ -1,0 +1,10 @@
+strength medium
+# A module: not checked on its own.
+
+pub interface Named {
+  pull id(self) -> Int
+}
+
+pub pull id_twice<T: Named>(x: T) -> Int {
+  snuff x.id() * 2
+}

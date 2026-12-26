@@ -548,6 +548,31 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
     fits(from, to, false)
 }
 
+/// The first place two types differ, going into both the same way: what
+/// stands there in each.
+fn first_apart<'t>(a: &'t Ty, b: &'t Ty) -> Option<(&'t Ty, &'t Ty)> {
+    let all = |xs: &'t [Ty], ys: &'t [Ty]| xs.iter().zip(ys).find_map(|(x, y)| first_apart(x, y));
+    match (a, b) {
+        (Ty::List(x), Ty::List(y))
+        | (Ty::ListView(x), Ty::ListView(y))
+        | (Ty::Map(x), Ty::Map(y))
+        | (Ty::Set(x), Ty::Set(y))
+        | (Ty::Opt(x), Ty::Opt(y))
+        | (Ty::Channel(x), Ty::Channel(y)) => first_apart(x, y),
+        (Ty::KeyMap(k, v), Ty::KeyMap(l, w)) => first_apart(k, l).or_else(|| first_apart(v, w)),
+        (Ty::Fn(ps, r), Ty::Fn(qs, q)) if ps.len() == qs.len() => {
+            all(ps, qs).or_else(|| first_apart(r, q))
+        }
+        (Ty::Record(n, xs), Ty::Record(m, ys)) | (Ty::Enum(n, xs), Ty::Enum(m, ys))
+            if n == m && xs.len() == ys.len() =>
+        {
+            all(xs, ys)
+        }
+        _ if a == b => None,
+        _ => Some((a, b)),
+    }
+}
+
 /// The variable at the root of `a`, `a.b`, `a[i]` or `a.b[i].c`. The name
 /// is what the programmer wrote, so a `stick`'s deep-immutability rule
 /// (#22, D2) can find whether the whole path starts at a `stick` or a
@@ -1196,6 +1221,9 @@ struct Ck<'a> {
     /// of the `impl` or of the method, and not the prelude's): their guards
     /// can move to a door, as any function's can.
     impl_open: HashSet<String>,
+    /// Those of them a module writes (#68): this file's text does not hold
+    /// the function, and reaches it by its door.
+    impl_far: HashSet<String>,
     /// The method calls whose value is what one `impl`'s function gave back
     /// under a declared result, by where each is written.
     static_ret: HashSet<(usize, usize)>,
@@ -1295,12 +1323,16 @@ impl<'a> Ck<'a> {
         }
         let mut impl_self = HashMap::new();
         let mut impl_open = HashSet::new();
+        let mut impl_far = HashSet::new();
         for im in &prog.impls {
             for m in &im.methods {
                 let n = types::impl_fn_name(&im.interface, &im.for_ty, &m.name);
                 impl_self.insert(n.clone(), im.for_ty.clone());
                 if im.generics.is_empty() && !im.builtin && m.generics.is_empty() {
                     impl_open.insert(n.clone());
+                    if im.module.is_some() {
+                        impl_far.insert(n.clone());
+                    }
                 }
                 let mut s = m.clone();
                 for p in s.params.iter_mut() {
@@ -1336,6 +1368,7 @@ impl<'a> Ck<'a> {
             fns,
             impl_self,
             impl_open,
+            impl_far,
             static_ret: HashSet::new(),
             whole: HashMap::new(),
             exits: HashSet::new(),
@@ -2073,11 +2106,15 @@ impl<'a> Ck<'a> {
             }
         }
         let params: Vec<&types::Param> = sig.params.iter().filter(|p| p.name != "self").collect();
-        if params.len() != args.len() || tys.len() != args.len() {
+        // A module's function is reached by its door, which tests what it
+        // is handed (#68): nothing more to test here, and nothing of the
+        // function's own text for this file to keep.
+        let far = self.impl_far.contains(func);
+        if !far && (params.len() != args.len() || tys.len() != args.len()) {
             self.blocked.insert(func.to_string());
             return;
         }
-        for (i, a) in args.iter().enumerate() {
+        for (i, a) in args.iter().enumerate().filter(|_| !far) {
             let Some(want) = params[i].ty.as_ref() else {
                 continue;
             };
@@ -2355,11 +2392,12 @@ impl<'a> Ck<'a> {
             let Some(Resolution::Insert { at, .. }) = self.resolutions.get(d.slot) else {
                 continue;
             };
+            let tail = self.dispatch_tail(&d.iface, &d.method, &d.list, &d.plain);
             let through = Resolution::Insert {
                 at: *at,
                 text: format!(
-                    "; pull {}(self{}) {{ {lines}snuff self.{}({}) }}",
-                    d.name, d.list, d.method, d.plain
+                    "; pull {}(self{}) {{ {lines}snuff {tail} }}",
+                    d.name, d.list
                 ),
             };
             let nothing = Resolution::Insert {
@@ -2563,6 +2601,40 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// "expected `X`, found `Y`". Two types that are written alike (#70: a
+    /// type parameter named like a record) are never said that way: the
+    /// message says where each comes from.
+    fn expected_found(&self, want: &Ty, found: &Ty) -> String {
+        if want.to_string() != found.to_string() {
+            return format!("expected `{want}`, found `{found}`");
+        }
+        let whence = |t: &Ty| match t {
+            Ty::Param(p) => format!("the type parameter `{p}`"),
+            Ty::Record(n, _) | Ty::Enum(n, _) => {
+                let kind = if matches!(t, Ty::Record(..)) {
+                    "record"
+                } else {
+                    "enum"
+                };
+                match self.prog.origins.get(n) {
+                    Some(m) => format!("the {kind} `{n}` of module `{m}`"),
+                    None => format!("the {kind} `{n}` this file declares"),
+                }
+            }
+            other => format!("the built-in `{other}`"),
+        };
+        match first_apart(want, found) {
+            Some((w, f)) => format!(
+                "expected {}, found {}: two types share the name",
+                whence(w),
+                whence(f)
+            ),
+            None => {
+                format!("`{found}` here is not the `{want}` expected: two types share the name")
+            }
+        }
+    }
+
     fn expect(
         &mut self,
         e: &Expr,
@@ -2608,7 +2680,7 @@ impl<'a> Ck<'a> {
         let (code, msg) = if matches!(found, Ty::Null) {
             ("E1209", format!("`null` where `{want}` is not optional"))
         } else {
-            (code, format!("expected `{want}`, found `{found}`"))
+            (code, self.expected_found(want, found))
         };
         let mut hint = hint;
         if let (Ty::List(a), Ty::List(b)) | (Ty::Map(a), Ty::Map(b)) =
@@ -2746,7 +2818,8 @@ impl<'a> Ck<'a> {
     /// E1311 (a method missing from an `impl`) and E1312 (its signature differs).
     fn check_impls(&mut self) {
         let prog = self.prog;
-        for im in &prog.impls {
+        // A module's `impl` is said in the module (#68).
+        for im in prog.impls.iter().filter(|im| im.module.is_none()) {
             let Some(iface) = prog.interfaces.get(&im.interface) else {
                 continue;
             };
@@ -5280,7 +5353,7 @@ impl<'a> Ck<'a> {
                         span,
                         HashMap::new(),
                     );
-                    self.check_bounds(&shown_name(name), &s, span);
+                    self.check_bounds(&shown_name(name), &s, span, true);
                     // A value the checker cannot see is checked where it is
                     // passed, so a bad one coughs on the caller's line.
                     let direct = gens.is_empty() && args.len() == params.len();
@@ -5321,6 +5394,37 @@ impl<'a> Ck<'a> {
                     self.infer(a);
                 }
                 return Ty::Any;
+            }
+            // `f(x)` for `use tools.plan.{f}`, where `f` takes type
+            // parameters: the module's signature, as `plan.f(x)` has it, and
+            // the bounds it asks of what this call gives it (#68). The name
+            // is the one `use` bound when it is the file's own and nothing
+            // nearer has it.
+            if self.scope_of(name) == Some(0) {
+                if let Some(sig) = prog
+                    .module_fns
+                    .get(name)
+                    .filter(|s| !s.generics.is_empty())
+                    .cloned()
+                {
+                    self.infer(callee);
+                    let gens: Vec<String> = sig.generics.iter().map(|g| g.0.clone()).collect();
+                    let params = Self::sig_params(&sig);
+                    let ret = sig.ret.clone().unwrap_or(Ty::Any);
+                    let t = self.apply(
+                        name,
+                        &gens,
+                        &params,
+                        0,
+                        None,
+                        &ret,
+                        args,
+                        span,
+                        HashMap::new(),
+                    );
+                    self.check_bounds(name, &sig, span, false);
+                    return t;
+                }
             }
         }
         let ct = self.infer(callee);
@@ -6136,9 +6240,8 @@ impl<'a> Ck<'a> {
         let lines = crate::lower::dispatch_lines(prog, iface, name, &list);
         let plain = params.join(", ");
         let slot = self.resolutions.len();
-        let func = match self
-            .local(|n| format!("pull {n}(self{list}) {{ {lines}snuff self.{name}({plain}) }}"))
-        {
+        let tail = self.dispatch_tail(iface, name, &list, &plain);
+        let func = match self.local(|n| format!("pull {n}(self{list}) {{ {lines}snuff {tail} }}")) {
             Some(local) => {
                 self.dispatchers.push(Dispatcher {
                     slot,
@@ -6160,6 +6263,24 @@ impl<'a> Ck<'a> {
             has_args: nargs > 0,
             safe,
         });
+    }
+
+    /// Where a dispatcher beside a statement goes when none of the `impl`s
+    /// this file knows is the value's. The file that is the program knows
+    /// them all: the value's own method (a function a map holds, a
+    /// built-in's). A module cannot know the `impl`s of the files that use
+    /// it (#68): the program's dispatcher, which ends the same way.
+    fn dispatch_tail(&self, iface: &str, method: &str, list: &str, plain: &str) -> String {
+        let takes_self = self.prog.interfaces.get(iface).is_some_and(|i| {
+            i.methods
+                .iter()
+                .any(|m| m.name == method && m.params.first().is_some_and(|p| p.name == "self"))
+        });
+        if self.prog.module && takes_self {
+            format!("_cg_dispatch_{iface}_{method}(self{list})")
+        } else {
+            format!("self.{method}({plain})")
+        }
     }
 
     fn method(&mut self, receiver: &Expr, name: &str, args: &[Expr], safe: bool, span: Span) -> Ty {
@@ -6198,7 +6319,7 @@ impl<'a> Ck<'a> {
                     span,
                     HashMap::new(),
                 );
-                self.check_bounds(&what, &sig, span);
+                self.check_bounds(&what, &sig, span, false);
                 return if safe { opt(t) } else { t };
             }
         }

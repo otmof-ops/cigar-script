@@ -132,14 +132,24 @@ impl Ck<'_> {
     pub(super) fn check_coherence(&mut self) {
         let prog = self.prog;
         for (k, b) in prog.impls.iter().enumerate() {
-            for a in &prog.impls[..k] {
-                if a.interface == b.interface
-                    && !(a.builtin && b.builtin)
-                    && overlap(&a.for_ty, &names(a), &b.for_ty, &names(b))
+            // This file's own: a module's `impl` is said in the module, and
+            // the prelude's do not overlap.
+            if b.builtin || b.module.is_some() {
+                continue;
+            }
+            for (j, a) in prog.impls.iter().enumerate() {
+                // Of two of this file's, the later is the one named.
+                let own = !a.builtin && a.module.is_none();
+                if j == k || (own && j > k) {
+                    continue;
+                }
+                if a.interface == b.interface && overlap(&a.for_ty, &names(a), &b.for_ty, &names(b))
                 {
-                    // The prelude's impls come first: `b` is the file's.
                     let where_ = if a.builtin {
                         " in the prelude".to_string()
+                    } else if let Some(m) = &a.module {
+                        // An `impl` is the whole program's (#68).
+                        format!(" in module `{m}`")
                     } else {
                         self.line_at(a.at.start)
                             .map(|l| format!(" on line {l}"))
@@ -161,7 +171,7 @@ impl Ck<'_> {
                     break;
                 }
             }
-            if !b.builtin && prog.foreign.contains(&b.interface) && !self.declared_here(&b.for_ty) {
+            if prog.foreign.contains(&b.interface) && !self.declared_here(&b.for_ty) {
                 self.push(
                     "E1231",
                     format!(

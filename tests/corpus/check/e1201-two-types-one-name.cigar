@@ -1,0 +1,15 @@
+strength medium
+# expect: E1201
+# A type parameter named like a record: the message says which is which,
+# never "expected `Box`, found `Box`" (#70).
+record Box { v: Int }
+
+pull take(b: Box) -> Int {
+  snuff b.v
+}
+
+pull give<Box>(x: Box) -> Int {
+  snuff take(x)
+}
+
+exhale give(Box { v: 1 })

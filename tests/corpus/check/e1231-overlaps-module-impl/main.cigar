@@ -1,0 +1,15 @@
+strength medium
+# expect: E1231
+# An `impl` is the whole program's: this one overlaps the one the module
+# writes for every type (#68).
+use tools.tags.{Tagged}
+
+record Mine { n: Int }
+
+impl Tagged for Mine {
+  pull tag(self) -> Text {
+    snuff "mine"
+  }
+}
+
+exhale Mine { n: 1 }.tag()

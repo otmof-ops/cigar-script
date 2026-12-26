@@ -436,6 +436,9 @@ impl<'a> Lint<'a> {
                 if module || member {
                     self.imports.insert(name.clone());
                 }
+                // A `pub stick` is what the module gives: the files that use
+                // the module read it, whether or not the module does.
+                let judged = judged && !self.prog.public_bindings.contains(&span.start);
                 let (what, at) = if (module || member) && !name.starts_with('_') {
                     (What::Import, *span)
                 } else if judged {

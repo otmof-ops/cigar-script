@@ -1,0 +1,67 @@
+strength full
+# RUN THIS FILE (run/modules-record-as-field/main.cigar); tools/boxes.cigar
+# and tools/crates.cigar are its modules. A module's record or enum is the
+# type of a field here, by its name and as `boxes.Box<Int>` (#69).
+
+use tools.boxes
+use tools.boxes.{Box, Slot, boxed}
+use tools.crates.{Crate, crate_of}
+
+# By the name `use` brought.
+record Holder { b: Box<Int> }
+
+# By the module: `boxes.Box<Text>`, and an optional enum of it.
+record Labeled { b: boxes.Box<Text>, slot: boxes.Slot<Int>? }
+
+# In a variant of an enum, and inside a list.
+enum Parcel {
+  one(b: Box<Int>),
+  many(bs: List<boxes.Box<Int>>),
+  none
+}
+
+# In a generic record, with the record's own type parameter.
+record Pair<T> { left: Box<T>, right: boxes.Box<T> }
+
+# A module's record that holds another module's record.
+record Shelf { crates: List<Crate>, first: Crate }
+
+pull unbox(b: boxes.Box<Int>) -> Int {
+  snuff b.item
+}
+
+pull weight(p: Parcel) -> Int {
+  match p {
+    one(b) => { snuff b.item }
+    many(bs) => {
+      roll sum = 0
+      for b in bs {
+        sum = sum + b.item
+      }
+      snuff sum
+    }
+    none => { snuff 0 }
+  }
+}
+
+stick h = Holder { b: boxed(7) }
+exhale h.b.item
+exhale unbox(h.b)
+
+stick l = Labeled { b: Box { item: "tea" }, slot: Slot.full(value: 3) }
+exhale l.b.item
+exhale l.slot
+
+exhale weight(Parcel.one(b: boxed(4)))
+exhale weight(Parcel.many(bs: [boxed(1), boxed(2), Box { item: 3 }]))
+exhale weight(Parcel.none)
+
+stick p: Pair<Text> = Pair { left: boxed("a"), right: boxed("b") }
+exhale p.left.item + p.right.item
+
+stick s = Shelf { crates: [crate_of(2, "two"), crate_of(1, "one")], first: crate_of(9, "nine") }
+exhale s.first.box.item
+exhale s.crates[1].label
+stick held: boxes.Box<Int> = s.crates[1].box
+exhale held.item
+exhale h

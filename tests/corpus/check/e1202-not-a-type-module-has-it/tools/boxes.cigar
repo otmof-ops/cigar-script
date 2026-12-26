@@ -1,0 +1,4 @@
+strength medium
+# A module: not checked on its own, and main.cigar does not use it.
+
+pub record Box<T> { item: T }

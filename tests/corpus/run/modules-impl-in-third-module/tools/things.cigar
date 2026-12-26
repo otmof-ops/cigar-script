@@ -1,0 +1,35 @@
+strength medium
+# A module: not run on its own. It uses tools/shapes.cigar and writes an
+# `impl` of that module's interface for its own record, with a function of
+# its own that the `impl` calls.
+
+use tools.shapes.{Area, Square, total}
+
+pub record Rect { w: Int, h: Int }
+
+stick unit = 1
+
+pull times(a: Int, b: Int) -> Int {
+  snuff a * b * unit
+}
+
+impl Area for Rect {
+  pull area(self) -> Int {
+    snuff times(self.w, self.h)
+  }
+  pull scaled(self, k: Int) -> Int {
+    snuff times(self.w, self.h) * k + 1
+  }
+}
+
+pub pull rect(w: Int, h: Int) -> Rect {
+  snuff Rect { w: w, h: h }
+}
+
+# As the module's body runs: its own record through the other module's
+# bounded function.
+pub stick two_rects: Int = total([rect(1, 2), rect(3, 4)])
+
+pub pull square_and_rect() -> Int {
+  snuff total([Square { side: 2 }]) + total([rect(2, 5)])
+}

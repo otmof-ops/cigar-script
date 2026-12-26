@@ -85,9 +85,11 @@ impl Ck<'_> {
 
     /// After a call to `sig` (shown as `what`): every bounded type
     /// parameter, as this call binds it, has an `impl` of each bound.
-    pub(super) fn check_bounds(&mut self, what: &str, sig: &types::FnSig, span: Span) {
+    /// `here`: the function is written in this file, so the line of its
+    /// signature can be named (a module's is in the module's file).
+    pub(super) fn check_bounds(&mut self, what: &str, sig: &types::FnSig, span: Span, here: bool) {
         let binds = std::mem::take(&mut self.last_binds);
-        let line = self.line_of(sig.at);
+        let line = self.line_of(sig.at).filter(|_| here);
         for (g, bs) in &sig.generics {
             let Some(t) = binds.get(g) else { continue };
             if matches!(t, Ty::Any | Ty::Never | Ty::Null) {

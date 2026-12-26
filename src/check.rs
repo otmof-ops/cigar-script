@@ -418,6 +418,7 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         compile: &compile_module,
         open: env.open,
         audit: env.audit,
+        module: env.module,
     };
     let lowered = crate::phases::phase("lower", || lower::lower(&decl.blanked, &opts));
     if !lowered.diags.is_empty() {

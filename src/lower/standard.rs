@@ -8,9 +8,10 @@
 //! A file has a standard interface when it names it (in a bound, an `impl`,
 //! a `derive`) and does not declare an interface of that name itself, so a
 //! file that never names one lowers exactly as before. The built-in types'
-//! methods are CigScript functions appended to the file, named as any
-//! `impl`'s are ([`impl_fn_name`]); the dispatchers include them, so a
-//! bounded `T` that is an `Int` when the program runs finds its `cmp`.
+//! methods are CigScript functions written once with the program, named as
+//! any `impl`'s are ([`impl_fn_name`]); the dispatchers include them, so a
+//! bounded `T` that is an `Int` when the program runs finds its `cmp`. A
+//! module that names one gives it to the files that use the module (#68).
 //!
 //! The associated `Out` of the arithmetic interfaces and of `Index` waits on
 //! associated types: `add` takes and gives `Self`, and `index` takes and
@@ -218,9 +219,29 @@ pub fn arith_op(iface: &str) -> Option<&'static str> {
     })
 }
 
+/// The functions of the built-in types' impls of each standard interface in
+/// `names`: a program holds them once, whichever of its files named the
+/// interface (#68).
+pub(super) fn functions(names: &std::collections::BTreeSet<String>) -> String {
+    let mut out = String::new();
+    for iface in interfaces() {
+        if !names.contains(&iface.name) {
+            continue;
+        }
+        let method = &iface.methods[0];
+        let params: Vec<String> = method.params.iter().map(|p| p.name.clone()).collect();
+        for (_, ty, body) in builtins(&iface.name) {
+            let f = impl_fn_name(&iface.name, &ty, &method.name);
+            out.push_str(&format!("pull {f}({}) {body}\n", params.join(", ")));
+        }
+    }
+    out
+}
+
 impl L<'_> {
     /// The standard interfaces this file names and does not declare itself,
-    /// with the built-in types' impls and their functions.
+    /// with the built-in types' impls. Their functions are the program's
+    /// ([`functions`]).
     pub(super) fn standard_interfaces(&mut self) {
         let mut named: std::collections::BTreeSet<String> = self
             .toks
@@ -235,39 +256,53 @@ impl L<'_> {
         if self.writes_keyed() {
             named.insert("Hash".into());
             named.insert("Eq".into());
-            self.appended.push_str(super::keyed::KEYED);
+            self.prog.shared.insert("keyed".into());
         }
         for iface in interfaces() {
-            if !named.contains(&iface.name) || self.prog.interfaces.contains_key(&iface.name) {
-                continue;
+            if named.contains(&iface.name) {
+                self.standard_interface(iface);
             }
-            let method = iface.methods[0].clone();
-            for (generics, ty, body) in builtins(&iface.name) {
-                let f = impl_fn_name(&iface.name, &ty, &method.name);
-                let params: Vec<String> = method.params.iter().map(|p| p.name.clone()).collect();
-                self.appended
-                    .push_str(&format!("pull {f}({}) {body}\n", params.join(", ")));
-                // The method as this impl has it: `Self` is the type.
-                let mut m = method.clone();
-                m.generics = generics.clone();
-                for p in m.params.iter_mut() {
-                    p.ty = Some(match &p.ty {
-                        None => ty.clone(),
-                        Some(t) => crate::types::subst_self(t, &ty),
-                    });
-                }
-                m.ret = m.ret.as_ref().map(|t| crate::types::subst_self(t, &ty));
-                self.prog.impls.push(ImplDecl {
-                    generics,
-                    interface: iface.name.clone(),
-                    for_ty: ty,
-                    methods: vec![m],
-                    at: At::default(),
-                    builtin: true,
+        }
+    }
+
+    /// The standard interface `name`, which a module this file uses has
+    /// (#68): what the module's functions ask of a type, this file can say
+    /// of its own.
+    pub(super) fn standard_named(&mut self, name: &str) {
+        if let Some(iface) = interfaces().into_iter().find(|i| i.name == name) {
+            self.standard_interface(iface);
+        }
+    }
+
+    /// One standard interface with the built-in types' impls, unless the
+    /// file (or a module it uses) has an interface of that name already.
+    fn standard_interface(&mut self, iface: InterfaceDecl) {
+        if self.prog.interfaces.contains_key(&iface.name) {
+            return;
+        }
+        let method = iface.methods[0].clone();
+        for (generics, ty, _) in builtins(&iface.name) {
+            // The method as this impl has it: `Self` is the type.
+            let mut m = method.clone();
+            m.generics = generics.clone();
+            for p in m.params.iter_mut() {
+                p.ty = Some(match &p.ty {
+                    None => ty.clone(),
+                    Some(t) => crate::types::subst_self(t, &ty),
                 });
             }
-            self.prog.standard.insert(iface.name.clone());
-            self.prog.interfaces.insert(iface.name.clone(), iface);
+            m.ret = m.ret.as_ref().map(|t| crate::types::subst_self(t, &ty));
+            self.prog.impls.push(ImplDecl {
+                generics,
+                interface: iface.name.clone(),
+                for_ty: ty,
+                methods: vec![m],
+                at: At::default(),
+                builtin: true,
+                module: None,
+            });
         }
+        self.prog.standard.insert(iface.name.clone());
+        self.prog.interfaces.insert(iface.name.clone(), iface);
     }
 }

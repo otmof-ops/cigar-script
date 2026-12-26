@@ -220,7 +220,9 @@ impl L<'_> {
         let mut made: Vec<(ImplDecl, String)> = Vec::new();
         let mut copies = false;
         let mut json_from: Vec<String> = Vec::new();
-        for r in self.prog.records.values() {
+        // A module's records and enums got theirs in the module.
+        let own = |n: &String| !self.prog.foreign.contains(n);
+        for r in self.prog.records.values().filter(|r| own(&r.name)) {
             let me = self.pattern_of(&r.name);
             for (iface, at) in &r.derives {
                 if iface == "Copy" {
@@ -289,7 +291,7 @@ impl L<'_> {
                 made.push(self.derived_impl(iface, &me, &r.generics, *at, &body));
             }
         }
-        for e in self.prog.enums.values() {
+        for e in self.prog.enums.values().filter(|e| own(&e.name)) {
             let me = self.pattern_of(&e.name);
             for (iface, at) in &e.derives {
                 let per_variant = |line: &dyn Fn(&str) -> String| -> String {
@@ -348,9 +350,10 @@ impl L<'_> {
         // first, has its own key and is its own clone.
         let used: std::collections::BTreeSet<String> =
             made.iter().map(|(im, _)| im.interface.clone()).collect();
-        for (iface, helper) in FIELD_HELPERS {
+        for (iface, _) in FIELD_HELPERS {
             if used.contains(iface) {
-                self.appended.push_str(helper);
+                // The program's: two files that derive it share the helper.
+                self.prog.shared.insert(iface.to_string());
             }
         }
         for (im, text) in made {
@@ -380,7 +383,7 @@ impl L<'_> {
         if copies {
             // A copy type's value is copied where it is bound or passed: its
             // fields are copies, so one level per record or enum suffices.
-            self.appended.push_str(COPY_VALUE);
+            self.prog.shared.insert("copy".into());
         }
     }
 
@@ -402,6 +405,7 @@ impl L<'_> {
                     methods: vec![],
                     at,
                     builtin: false,
+                    module: None,
                 },
                 String::new(),
             );
@@ -430,6 +434,7 @@ impl L<'_> {
                 methods: vec![m],
                 at,
                 builtin: false,
+                module: None,
             },
             text,
         )
@@ -442,7 +447,7 @@ pub const COPY_VALUE: &str = "pull _cg_copy_value(v) { if type_of(v) != \"map\" 
 
 /// What a derived method calls on each field: the interface's dispatcher,
 /// with `null` handled first.
-const FIELD_HELPERS: [(&str, &str); 4] = [
+pub(super) const FIELD_HELPERS: [(&str, &str); 4] = [
     ("Eq", "pull _cg_d_eq(a, b) { if a == null or b == null { snuff a == b }; snuff _cg_dispatch_Eq_eq(a, b) }\n"),
     ("Ord", "pull _cg_d_cmp(a, b) { if a == null and b == null { snuff 0 }; if a == null { snuff -1 }; if b == null { snuff 1 }; snuff _cg_dispatch_Ord_cmp(a, b) }\n"),
     ("Hash", "pull _cg_d_hash(v) { if v == null { snuff \"null\" }; snuff _cg_dispatch_Hash_hash(v) }\n"),

@@ -521,6 +521,15 @@ medium file can use a full module and the reverse.
 
 - A name that is not `pub` is `E1303`, and a name the module does not have
   is `E1304`.
+- A module's `pub` record or enum is a type wherever you write one, a field
+  of your own record included: `record Holder { b: Box<Int> }`, or by the
+  module, `boxes.Box<Int>`.
+- A record, enum or interface name is one thing in a program: a name of
+  yours that a module you use also declares is `E1214`, naming the module.
+- An `impl` is the whole program's. A module's function bounded by its
+  interface (`pull total<T: Area>(xs: List<T>)`) finds the `impl` you write
+  for your own record, and your calls find the `impl`s the module wrote. A
+  type with no `impl` is `E1230` at the call.
 - A module that is not there is `E1301`, and a cycle is `E1302`, naming it.
 - A module that does not check is `E1301` at the `use` line, naming its first
   error. Check the module itself to see where: `cigar check tools/plan.cigar`.

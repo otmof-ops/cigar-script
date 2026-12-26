@@ -1,0 +1,10 @@
+strength medium
+# A module: not checked on its own. `Node` is not `pub`, and it is still the
+# program's by its name.
+
+record Node { n: Int }
+
+pub pull depth() -> Int {
+  stick root = Node { n: 3 }
+  snuff root.n
+}

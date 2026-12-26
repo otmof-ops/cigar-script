@@ -1,0 +1,9 @@
+strength medium
+# expect: E1214
+# A record named like one a module of the program declares.
+use tools.nodes.{depth}
+
+record Node { label: Text }
+
+exhale depth()
+exhale Node { label: "a" }.label

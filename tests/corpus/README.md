@@ -168,3 +168,22 @@ docs/LANGUAGE.md ("Types, values and checks"):
 | `check/e1232-json-field-without-json`, `e1232-json-set-field` | a field with no JSON form |
 | `check/e1202-json-option` | `derive(Json(...))` with an option other than `lenient` |
 | `check/e1201-from-json-not-text` | `from_json` given a number |
+
+## What a module declares, in the program that uses it (#68, #69, #70)
+
+| file | what it holds |
+|---|---|
+| `run/modules-bounded-finds-program-impl` | a module's bounded functions find the `impl`s the program writes: a record, an enum, a generic `impl<T: Named> Named for Box<T>`, a default method left out and one written again, a `where` clause, a value nobody typed, and the module's own `impl` for `Int` |
+| `run/modules-impl-in-third-module` | the `impl` is in a third module, which calls a function and reads a `stick` of its own in it; the module's body calls the other module's bounded function before anything else; the program calls both modules' `impl`s by the method |
+| `run/modules-standard-interfaces` | a module's functions bounded by `Hash`, `Eq`, `Ord` and `Show`, over the program's derives and hand-written `impl`s and over built-in types; a set in the module and one in the program |
+| `check/e1230-module-bound-not-implemented` | a module's bounded function, brought in by name, given a record with no `impl` |
+| `check/e1231-overlaps-module-impl` | an `impl` of the program that overlaps one the module writes for every type |
+| `run/modules-record-as-field` | a module's record and enum as the type of a field, of what a variant holds, inside a list and an optional, in a generic record, by the name and as `boxes.Box<Int>`; a module's record that holds another module's record |
+| `check/e1202-not-a-type-module-has-it` | a name that is no type, which a module the file does not use has |
+| `check/e1303-private-record-qualified`, `e1304-module-has-no-type` | `boxes.Hidden` and `boxes.Crate` as types |
+| `check/e1214-declared-in-module-too` | a record named like one a module of the program declares |
+| `check/e1105-record-named-like-built-in`, `e1105-enum-named-like-built-in`, `e1105-type-parameter-named-like-built-in` | `record Set<T>`, `enum Text`, `pull first<Int>` |
+| `check/e1201-two-types-one-name` | a type parameter named like a record: the message says which is which |
+
+What a corpus case cannot hold (the lowered text, a hint, a warning that must
+not be given) is in `tests/modules.rs`.

@@ -1,0 +1,4 @@
+strength medium
+# A module: not checked on its own.
+
+pub record Box<T> { item: T }

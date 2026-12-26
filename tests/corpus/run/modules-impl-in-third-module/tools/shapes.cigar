@@ -1,0 +1,34 @@
+strength medium
+# A module: not run on its own. It declares the interface and the functions
+# over it; the `impl`s are in tools/things.cigar and in main.cigar (#68).
+
+pub interface Area {
+  pull area(self) -> Int
+  pull scaled(self, k: Int) -> Int {
+    snuff self.area() * k
+  }
+}
+
+pub record Square { side: Int }
+
+impl Area for Square {
+  pull area(self) -> Int {
+    snuff self.side * self.side
+  }
+}
+
+pub pull total<T: Area>(xs: List<T>) -> Int {
+  roll sum = 0
+  for x in xs {
+    sum = sum + x.area()
+  }
+  snuff sum
+}
+
+pub pull bigger<T: Area, U: Area>(a: T, b: U) -> Bool {
+  snuff a.area() > b.area()
+}
+
+pub pull area_times<T: Area>(x: T, k: Int) -> Int {
+  snuff x.scaled(k)
+}

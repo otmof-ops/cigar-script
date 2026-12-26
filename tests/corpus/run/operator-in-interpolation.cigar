@@ -1,0 +1,27 @@
+strength medium
+# An operator of an interface inside `${...}`: on a record, and on a bounded
+# `T`.
+
+record V derive(Eq) { x: Int }
+
+impl Add for V {
+  pull add(self, other: V) -> V {
+    snuff V { x: self.x + other.x }
+  }
+}
+
+impl Ord for V {
+  pull cmp(self, other: V) -> Int {
+    snuff self.x - other.x
+  }
+}
+
+pull sum_of<T: Add>(a: T, b: T) -> Text {
+  snuff "sum ${a + b}"
+}
+
+stick p = V { x: 1 }
+stick q = V { x: 2 }
+exhale "${(p + q).x}"
+exhale "${p == q} ${p < q}"
+exhale sum_of(3, 4)

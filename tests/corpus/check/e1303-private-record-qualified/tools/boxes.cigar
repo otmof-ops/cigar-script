@@ -1,0 +1,9 @@
+strength medium
+# A module: not checked on its own.
+
+record Hidden { n: Int }
+
+pub pull hidden_n() -> Int {
+  stick h = Hidden { n: 3 }
+  snuff h.n
+}

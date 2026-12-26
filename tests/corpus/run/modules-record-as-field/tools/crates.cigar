@@ -1,0 +1,11 @@
+strength full
+# A module: not run on its own. Its record holds a record of
+# tools/boxes.cigar.
+
+use tools.boxes.{Box, boxed}
+
+pub record Crate { box: Box<Int>, label: Text }
+
+pub pull crate_of(n: Int, label: Text) -> Crate {
+  snuff Crate { box: boxed(n), label: label }
+}
