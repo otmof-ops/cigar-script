@@ -1,0 +1,6 @@
+strength full
+
+pull twice(n: Int) -> Int { snuff n * 2 }
+
+stick raw: Any = json.parse("{\"n\": \"many\"}")
+exhale "twice is ${twice(raw.n)}"

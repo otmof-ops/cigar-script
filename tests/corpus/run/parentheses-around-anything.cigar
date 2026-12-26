@@ -1,0 +1,38 @@
+strength medium
+
+# Parentheses mean nothing of their own: what is written in them is rewritten
+# as it is without them.
+record P derive(Eq, Hash) { x: Int }
+
+record V { xs: List<P> }
+
+enum S { circle(r: Int), pair(a: Int, b: Int), dot }
+
+impl Index for V {
+  pull index(self, i: Int) -> P { snuff self.xs[i] }
+}
+
+impl Neg for P {
+  pull neg(self) -> P { snuff P { x: 0 - self.x } }
+}
+
+stick v = V { xs: [P { x: 3 }, P { x: 4 }] }
+stick p = P { x: 5 }
+roll m: Map<P, Int> = {}
+m[p] = 7
+stick maybe: P? = p
+
+exhale (v[1]).x, "${(v[1]).x}"
+exhale ( # a word
+  v[ 1 ]
+).x
+exhale (m[p]), (m[p]) + 1, ((m[p])) + (m[(p)])
+stick one = (P { x: 1 })
+stick two = ((P { x: 2 }))
+exhale one.x, two.x
+stick c = (S.circle(r: 2))
+stick d = (S.pair(1, 2))
+stick e = (S.dot)
+exhale c, d, e
+exhale (-p).x, (-(-p)).x, ( -p ).x, (-(p)).x, -p == (-p)
+exhale (maybe)?.x, (p).x + ((p)).x

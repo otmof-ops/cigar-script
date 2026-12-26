@@ -914,9 +914,8 @@ type system are written; each rule has programs in `tests/corpus` and
     on a built-in's word. The same holds for an operator a record gives
     (`a + b` through `impl Add`). A method picked by the value when the
     program runs (`s.scaled(k)` with `s` an `Any`, a bounded `T`) goes
-    through the function's door. An `impl` with type parameters, and a
-    method called inside an interpolated text with an argument that is not
-    proven, keep their guards.
+    through the function's door. An `impl` with type parameters keeps its
+    guards.
   - **When every check stays.** A typed list can come to hold what its type
     does not say in two ways the checker cannot follow: a write through an
     `Any` or into a list or map of `Any` (`a.push("x")` where `a` is the

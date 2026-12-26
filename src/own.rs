@@ -124,7 +124,6 @@ fn walk(
         heavy: HashSet::new(),
         closures: HashMap::new(),
         loops: Vec::new(),
-        inside: None,
         vars: {
             let mut v = HashSet::new();
             declared_names(&ast.body, &mut v);
@@ -242,8 +241,6 @@ struct Own<'a> {
     closures: HashMap<String, (Vec<String>, Span)>,
     /// The loops being walked, innermost last.
     loops: Vec<LoopCtx>,
-    /// The string whose `${...}` is being walked: where its errors are said.
-    inside: Option<Span>,
     /// Every name the program declares: what a parallel loop's turn could
     /// write that it does not own (#22 S8).
     vars: HashSet<String>,
@@ -935,14 +932,11 @@ impl Own<'_> {
                 }
             }
             ExprKind::Str(parts) => {
-                let outer = self.inside;
-                self.inside = Some(outer.unwrap_or(e.span));
                 for p in parts {
                     if let StrPiece::Expr(x) = p {
                         self.turn_expr(x, inner, alias);
                     }
                 }
-                self.inside = outer;
             }
             ExprKind::List(items) => {
                 for i in items {
@@ -1005,7 +999,6 @@ impl Own<'_> {
     }
 
     fn err(&mut self, code: &'static str, msg: String, span: Span, hint: String) {
-        let span = self.inside.unwrap_or(span);
         let (s, e) = ((self.original)(span.start), (self.original)(span.end));
         if !self.reported.insert((msg.clone(), s)) {
             return;
@@ -1124,7 +1117,6 @@ impl Own<'_> {
 
     /// `n` is given away; a function value that borrowed it is now stale.
     fn take(&mut self, n: &str, at: Span, how: How, moved: &mut Moved) {
-        let at = self.inside.unwrap_or(at);
         moved.insert(n.to_string(), Gone { at, how });
         let mut stale: Vec<(String, Span)> = self
             .closures
@@ -2100,16 +2092,11 @@ impl Own<'_> {
             }
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => {}
             ExprKind::Str(parts) => {
-                // cig parses each `${...}` on its own, so the spans inside
-                // count from the interpolation: say it at the string.
-                let outer = self.inside;
-                self.inside = Some(outer.unwrap_or(e.span));
                 for p in parts {
                     if let StrPiece::Expr(x) = p {
                         self.expr(x, moved);
                     }
                 }
-                self.inside = outer;
             }
             ExprKind::List(items) => {
                 for i in items {

@@ -19,6 +19,9 @@
 //! built-in called by its name, and functions that write no result whose
 //! value goes where a type is written.
 //!
+//! Any expression may be in parentheses it does not need, and any may be in a
+//! text (`"n=${...}"`), where it means what it means outside.
+//!
 //! A function gives some of its own names (parameters, variables, loop
 //! variables, what a `match` arm binds, a function inside it) the name of a
 //! built-in or of one of the file's functions, and then never calls what
@@ -426,9 +429,19 @@ impl Gen {
         }
     }
 
-    /// An expression of exactly the type `t`. `upto` is how many of the
-    /// functions it may call: the ones written before the place it is in.
+    /// An expression of exactly the type `t`, now and then in parentheses it
+    /// does not need. `upto` is how many of the functions it may call: the ones
+    /// written before the place it is in.
     fn expr(&mut self, t: Ty, depth: usize, scope: &[Var], upto: usize) -> String {
+        let e = self.plain_expr(t, depth, scope, upto);
+        match self.rng.below(12) {
+            0 => format!("({e})"),
+            1 if depth > 1 => format!("(( {e} ))"),
+            _ => e,
+        }
+    }
+
+    fn plain_expr(&mut self, t: Ty, depth: usize, scope: &[Var], upto: usize) -> String {
         let names: Vec<String> = self.vars(scope, t).iter().map(|v| v.name.clone()).collect();
         if depth == 0 {
             return if !names.is_empty() && self.rng.chance(2, 3) {
@@ -504,16 +517,10 @@ impl Gen {
                 1 => format!("{}.upper()", self.atom(Ty::Text, scope)),
                 2 => format!("({} ?? \"none\")", self.expr(Ty::OptText, d, scope, upto)),
                 3 => {
-                    // Only a name goes inside a string.
-                    let ints: Vec<String> = self
-                        .vars(scope, Ty::Int)
-                        .iter()
-                        .map(|v| v.name.clone())
-                        .collect();
-                    match ints.first() {
-                        Some(n) => format!("\"n=${{{n}}}\""),
-                        None => self.literal(t, d, scope, upto),
-                    }
+                    // Any expression goes inside a text, a text in it too.
+                    let held = [Ty::Int, Ty::Text, Ty::Bool, Ty::OptInt][self.rng.below(4)];
+                    let inside = self.expr(held, d, scope, upto);
+                    format!("\"n=${{{inside}}}\"")
                 }
                 _ => self
                     .field(Ty::Text, scope)

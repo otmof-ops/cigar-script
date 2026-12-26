@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "cig-bytecode"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "blake3",
 ]
@@ -441,12 +441,12 @@ dependencies = [
 [[package]]
 name = "cig-copy"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 
 [[package]]
 name = "cig-heap"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "libc",
  "libmimalloc-sys",
@@ -455,7 +455,7 @@ dependencies = [
 [[package]]
 name = "cig-native"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "libc",
 ]
@@ -463,7 +463,7 @@ dependencies = [
 [[package]]
 name = "cig-pass"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "base64",
  "blake3",
@@ -480,7 +480,7 @@ dependencies = [
 [[package]]
 name = "cig-vault"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -504,7 +504,7 @@ dependencies = [
 [[package]]
 name = "cigscript"
 version = "1.26.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=099565f6297eff9f1eadf256d57c04386bb007c8#099565f6297eff9f1eadf256d57c04386bb007c8"
+source = "git+https://github.com/otmof-ops/cig-script?rev=cd3423933b77926b5d0262ecac4532de65bad0fd#cd3423933b77926b5d0262ecac4532de65bad0fd"
 dependencies = [
  "argon2",
  "blake3",

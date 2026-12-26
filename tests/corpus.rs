@@ -89,6 +89,16 @@ fn every_program_runs_and_prints_what_it_should() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Each ran on cig's VM: the program that was built for it carries its
+    // bytecode. The cache keeps the newest of them.
+    let kept = std::fs::read_dir(state.path().join("cache/cigar/run")).unwrap();
+    let kept: Vec<PathBuf> = kept.flatten().map(|e| e.path()).collect();
+    assert!(!kept.is_empty(), "no program was built");
+    for path in kept {
+        let mut file = std::fs::File::open(&path).unwrap();
+        let program = cigscript::program::read(&mut file).unwrap().unwrap();
+        assert!(program.stage().on_the_vm(), "{}", path.display());
+    }
 }
 
 #[test]
@@ -167,6 +177,39 @@ fn a_boundary_error_points_at_its_own_line() {
         + 1;
     let at = format!("e1210-untyped-result-into-stick.cigar:{line}:");
     assert!(stderr.contains(&at), "want {at} in\n{stderr}");
+}
+
+/// An expression inside a text that fails when it runs is shown where it was
+/// written, as one outside a text is: its line, its column, and as wide as it is.
+#[test]
+fn an_error_inside_a_text_is_shown_where_it_was_written() {
+    let head = "record P { xs: List<Int> }\n\npull at(p: P, i: Int) -> Int {\n  snuff p.xs[i]\n}\n\nstick p = P { xs: [1, 2, 3] }\nroll n = 2\nn += 5\n";
+    let ends = [
+        ("outside", "exhale p.xs[n]\n"),
+        ("inside", "exhale \"one ${p.xs[n]}\"\n"),
+        ("deep", "exhale \"é ${at(p, 0)} ${\"in ${p.xs[n]}\"}\"\n"),
+        (
+            "later",
+            "exhale \"${at(p, 1)}\"\nexhale \"${n} and ${ p.xs[n] } end\"\n",
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for strength in ["medium", "full"] {
+        for (name, end) in ends {
+            let src = format!("strength {strength}\n{head}{end}");
+            let case = dir.path().join(format!("{strength}-{name}.cigar"));
+            std::fs::write(&case, &src).unwrap();
+            let (code, _, stderr) = run(&case, dir.path());
+            let at = src.find("p.xs[n]").unwrap();
+            let line = src[..at].matches('\n').count() + 1;
+            let col = src[..at].lines().last().unwrap().chars().count() + 1;
+            let place = format!("{strength}-{name}.cigar:{line}:{col}\n");
+            let caret = format!("| {}{}\n", " ".repeat(col - 1), "^".repeat(7));
+            assert_eq!(code, 1, "{strength} {name}:\n{stderr}");
+            assert!(stderr.contains(&place), "want {place} in\n{stderr}");
+            assert!(stderr.contains(&caret), "want {caret} in\n{stderr}");
+        }
+    }
 }
 
 /// The one program in a run's own cache: what `cigar run` built for a case.
