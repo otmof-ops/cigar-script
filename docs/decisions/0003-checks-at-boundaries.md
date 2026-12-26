@@ -184,6 +184,12 @@ each `Node { left: build(..), right: build(..) }` walking both subtrees. So
 the result of such a function is found (decision 9), and the same program
 takes 2.25 G, as its typed twin does.
 
+Since 2026-12-27 the check calls its type's test by name and reads the
+fields, where it built a descriptor, looked the test up by the type's name
+and walked the keys. A record of three fields, compiled, costs 4,800 user
+instructions a check where it was 14,300, a variant with two 3,700 where it
+was 16,500, and a record that holds ten others 23,700 where it was 58,000.
+
 ## What follows
 
 - A module is lowered before the file that uses it, and cannot know whether

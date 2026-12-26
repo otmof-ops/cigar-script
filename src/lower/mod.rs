@@ -225,6 +225,8 @@ struct L<'a> {
     /// A check of a plain type may be written out with `type_of`: the file
     /// gives that name to nothing of its own.
     quick: bool,
+    /// `len` is cig's own where the helpers stand.
+    counts: bool,
     opt: BTreeSet<usize>,
     e: Edits,
     prog: Program,
@@ -376,11 +378,13 @@ pub fn lower(src: &str, opts: &Options) -> Lowered {
         }
     }
     let quick = type_of_is_cigs(&toks);
+    let counts = !brought_at_the_top(&toks, "len");
     let mut l = L {
         src,
         work,
         toks,
         quick,
+        counts,
         opt,
         e: Edits::default(),
         prog: Program::default(),
@@ -4275,7 +4279,7 @@ impl<'a> L<'a> {
         }
         // What each record and enum holds: the tests that look inside a
         // value, and the tables for the path a boundary failure names.
-        text.push_str(&shapes::shapes(&self.prog));
+        text.push_str(&shapes::shapes(&self.prog, self.counts));
         // The dispatchers, the table of the modules' `impl` functions and
         // the helpers files share.
         text.push_str(&whole.text(&self.prog));
@@ -4523,6 +4527,35 @@ pub(crate) fn quick_test(var: &str, t: &Ty) -> Option<String> {
         Ty::Opt(inner) => format!("{} or {}", is("null"), quick_test(var, inner)?),
         _ => return None,
     })
+}
+
+/// Does the file bring `name` outside of every block, by declaring it or by a
+/// `use`? The helpers the lowering writes stand there too, and would ask it.
+fn brought_at_the_top(toks: &[Token], name: &str) -> bool {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate() {
+        match &t.kind {
+            T::LBrace => depth += 1,
+            T::RBrace => depth = depth.saturating_sub(1),
+            T::Ident(n) if n == name => {
+                let before = |k: usize| i.checked_sub(k).map(|at| &toks[at].kind);
+                let declared = matches!(before(1), Some(T::Pull | T::Stick | T::Roll | T::Chain));
+                // `use tools.lib.{first, len}`: the one brace a name can stand
+                // in and still be outside.
+                let used = depth == 1
+                    && toks[..i]
+                        .iter()
+                        .rposition(|t| matches!(t.kind, T::LBrace))
+                        .and_then(|open| open.checked_sub(1))
+                        .is_some_and(|dot| matches!(toks[dot].kind, T::Dot));
+                if depth == 0 && declared || used {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Is `type_of` cig's own in this file: called, and never the name of
