@@ -25,8 +25,7 @@ impl L<'_> {
         let open = i + 2;
         let close = self.matching(open);
         self.e.blank(self.src, self.sp(i).start, self.sp(open).end);
-        self.e
-            .blank(self.src, self.sp(close).start, self.sp(close).end);
+        let written = self.prog.impl_fns.len();
         let mut k = open + 1;
         while k < close {
             if !matches!(self.k(k), T::Pull) {
@@ -51,7 +50,35 @@ impl L<'_> {
                 }
             }
         }
+        self.close_impl(close, written);
         close + 1
+    }
+
+    /// The `}` that closes an `impl` or an interface, at token `close`: it
+    /// goes. In a module, the functions written since `from` (an index into
+    /// the file's `impl` functions) go into the program's table there (#68):
+    /// they are inside the module's function, and the rest of the program
+    /// reaches them through the table. It is done where the `impl` stands,
+    /// not as the module's body starts: every name declared above the `impl`
+    /// is declared by then, so a function that reads one is not named
+    /// before the name exists. Named there, each function is a value: where
+    /// the module leaves checks out, the checker makes the name the
+    /// function's door, as for any function named as a value.
+    pub(super) fn close_impl(&mut self, close: usize, from: usize) {
+        let sp = self.sp(close);
+        let entries: Vec<String> = self.prog.impl_fns[from..]
+            .iter()
+            .map(|(n, _)| format!("{n}: {n}"))
+            .collect();
+        if self.prog.module && !entries.is_empty() {
+            self.e.replace(
+                sp.start,
+                sp.end,
+                format!("; _cg_impl_put({{{}}})", entries.join(", ")),
+            );
+        } else {
+            self.e.blank(self.src, sp.start, sp.end);
+        }
     }
 
     /// From `pull` at `k`: does the signature open a body (`{` outside its
@@ -87,7 +114,8 @@ impl L<'_> {
     pub(super) fn fill_defaults(&mut self) {
         let prog: &mut Program = &mut self.prog;
         let mut text = String::new();
-        for im in prog.impls.iter_mut() {
+        // A module's `impl` got its defaults in the module (#68).
+        for im in prog.impls.iter_mut().filter(|im| im.module.is_none()) {
             let Some(iface) = prog.interfaces.get(&im.interface) else {
                 continue;
             };

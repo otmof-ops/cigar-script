@@ -1,0 +1,7 @@
+strength medium
+# expect: E1304
+use tools.boxes
+
+record Holder { c: boxes.Crate }
+
+exhale 1

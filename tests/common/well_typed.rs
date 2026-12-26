@@ -22,6 +22,14 @@
 //! Any expression may be in parentheses it does not need, and any may be in a
 //! text (`"n=${...}"`), where it means what it means outside.
 //!
+//! A program can also be made in three files ([`with_module`],
+//! otmof-ops/cigar-script#68): a module with an interface and functions
+//! bounded by it, a second module that writes an `impl` of that interface
+//! for a record of its own, and the first file, the program of the seed,
+//! which writes more `impl`s and calls the first module's functions with
+//! its own types and the second module's. The same text in one file says
+//! what the three have to print.
+//!
 //! A function gives some of its own names (parameters, variables, loop
 //! variables, what a `match` arm binds, a function inside it) the name of a
 //! built-in or of one of the file's functions, and then never calls what
@@ -1189,6 +1197,12 @@ impl Gen {
 
 /// The program of a seed.
 pub fn program(seed: u64) -> String {
+    build(seed).0.out
+}
+
+/// The program of a seed, with the generator that made it and the names
+/// its own statements declared.
+fn build(seed: u64) -> (Gen, Vec<Var>) {
     let mut g = Gen {
         rng: Rng::new(seed),
         out: String::new(),
@@ -1323,7 +1337,301 @@ pub fn program(seed: u64) -> String {
             g.line(0, &format!("exhale {call}"));
         }
     }
-    g.out
+    (g, scope)
+}
+
+/// A program in two files (otmof-ops/cigar-script#68), and the same program
+/// in one.
+pub struct Pair {
+    /// `lib.cigar`: an interface, `impl`s of it for built-in types and for a
+    /// generic record of its own, and functions bounded by it.
+    pub module: String,
+    /// `things.cigar`: a module that uses `lib.cigar` and writes an `impl`
+    /// of its interface for a record of its own, which `lib.cigar`'s
+    /// functions have to find when the first file hands them one.
+    pub things: String,
+    /// `main.cigar`: the program of the seed, which uses the module, writes
+    /// `impl`s of the module's interface for its own records and enums, and
+    /// calls the module's functions with them.
+    pub main: String,
+    /// Both in one file, where a call through a bound has always found its
+    /// `impl`: it prints what the two files have to print.
+    pub one_file: String,
+}
+
+/// What the first file brings in from the module by name.
+const FROM_LIB: &str = "Keyed, Wrap, wrap, key_twice, sum_keys, tag_of, key_of_any, through, \
+                        more_of, best, base_key";
+
+/// The module of a seed: the same things in every one, written a few ways.
+/// It calls no built-in by its name, so that in one file nothing of the
+/// program's can stand between it and one.
+fn module_of(r: &mut Rng) -> String {
+    let mut m = String::new();
+    let mut line = |t: &str| {
+        m.push_str(t);
+        m.push('\n');
+    };
+    let big = 2 + r.below(40);
+    line("pub interface Keyed {");
+    line("  pull key(self) -> Int");
+    // Default methods: an `impl` of the first file that leaves them out
+    // gets these, which call the method that file wrote.
+    line("  pull tag(self) -> Text {");
+    line(&format!("    if self.key() > {big} {{ snuff \"big\" }}"));
+    line("    snuff \"small\"");
+    line("  }");
+    line("  pull more(self, by: Int) -> Int {");
+    line("    snuff self.key() + by");
+    line("  }");
+    line("}");
+    line(&format!("pub stick base_key: Int = {}", r.below(9)));
+    line("pull bump(n: Int) -> Int { snuff n + base_key }");
+    line("impl Keyed for Int {");
+    line("  pull key(self) -> Int { snuff self }");
+    line("}");
+    line("impl Keyed for Text {");
+    line("  pull key(self) -> Int { snuff self.len() }");
+    line("  pull tag(self) -> Text { snuff self }");
+    line("}");
+    line("impl Keyed for Bool {");
+    line("  pull key(self) -> Int {");
+    line("    if self { snuff 1 }");
+    line("    snuff 0");
+    line("  }");
+    line("}");
+    line("impl<T: Keyed> Keyed for List<T> {");
+    line("  pull key(self) -> Int {");
+    line("    roll n = 0");
+    line("    for x in self { n = n + x.key() }");
+    line("    snuff n");
+    line("  }");
+    line("}");
+    line("pub record Wrap<T> { inner: T }");
+    line("impl<T: Keyed> Keyed for Wrap<T> {");
+    line("  pull key(self) -> Int { snuff bump(self.inner.key()) }");
+    line("}");
+    line("pub pull wrap<T>(x: T) -> Wrap<T> { snuff Wrap { inner: x } }");
+    match r.below(3) {
+        0 => line("pub pull key_twice<T: Keyed>(x: T) -> Int { snuff x.key() * 2 }"),
+        1 => {
+            line("pub pull key_twice<T: Keyed>(x: T) -> Int {");
+            line("  stick k = x.key()");
+            line("  snuff k + k");
+            line("}");
+        }
+        _ => {
+            line("pub pull key_twice<T>(x: T) -> Int where T: Keyed {");
+            line("  snuff x.more(x.key())");
+            line("}");
+        }
+    }
+    line("pub pull sum_keys<T: Keyed>(xs: List<T>) -> Int {");
+    if r.chance(1, 2) {
+        line("  roll n = 0");
+        line("  for x in xs { n = n + x.key() }");
+        line("  snuff n");
+    } else {
+        // Through the module's own `impl` for a list of them.
+        line("  snuff xs.key()");
+    }
+    line("}");
+    line("pub pull tag_of<T>(x: T) -> Text where T: Keyed { snuff x.tag() }");
+    // A value nobody typed: picked by the value when the program runs.
+    line("pub pull key_of_any(x: Any) -> Int { snuff x.key() }");
+    // A bounded function that hands its `T` on, inside the module's record.
+    line("pub pull through<T: Keyed>(x: T) -> Int { snuff key_twice(wrap(x)) }");
+    line("pub pull more_of<T: Keyed>(x: T, by: Int) -> Int { snuff x.more(by) }");
+    line("pub pull best<T: Keyed>(a: T, b: T) -> T {");
+    line(if r.chance(1, 2) {
+        "  if a.key() >= b.key() { snuff a }"
+    } else {
+        "  if b.key() < a.key() { snuff a }"
+    });
+    line("  snuff b");
+    line("}");
+    m
+}
+
+/// The module beside the module: its `impl` calls a function and reads a
+/// `stick` of its own, and its body calls the other module's bounded
+/// function with its own record before anything else has run.
+fn things_of(r: &mut Rng) -> String {
+    let mut m = String::new();
+    let mut line = |t: &str| {
+        m.push_str(t);
+        m.push('\n');
+    };
+    line("use lib.{Keyed, key_twice}");
+    line("pub record Thing { n: Int }");
+    line(&format!("stick thing_step: Int = {}", 1 + r.below(5)));
+    line("pull thing_key(n: Int) -> Int { snuff n + thing_step }");
+    line("impl Keyed for Thing {");
+    line("  pull key(self) -> Int { snuff thing_key(self.n) }");
+    if r.chance(1, 2) {
+        line("  pull more(self, by: Int) -> Int { snuff thing_key(by) }");
+    }
+    line("}");
+    line("pub pull thing(n: Int) -> Thing { snuff Thing { n: n } }");
+    line(&format!(
+        "pub stick first_thing: Int = key_twice(thing({}))",
+        r.below(20)
+    ));
+    m
+}
+
+/// The program of a seed in two files: the first file is the program
+/// [`program`] gives for the seed, with what uses the module after it.
+pub fn with_module(seed: u64) -> Pair {
+    let (mut g, scope) = build(seed);
+    let all = g.funcs.len();
+    let base = std::mem::take(&mut g.out);
+    let module = module_of(&mut Rng::new(seed ^ 0x6d6f_6475_6c65));
+    let things = things_of(&mut Rng::new(seed ^ 0x7468_696e_6773));
+    // The first file's `impl`s of the module's interface: for a record it
+    // always has, for each of its records and some of its enums, and a
+    // generic one for its generic record.
+    g.line(0, "record Mk { n: Int }");
+    g.line(0, "impl Keyed for Mk {");
+    g.line(1, "pull key(self) -> Int { snuff self.n }");
+    g.line(0, "}");
+    for k in 0..g.recs.len() {
+        let me = vec![Var {
+            name: "self".into(),
+            ty: Ty::Rec(k),
+            roll: false,
+        }];
+        g.line(0, &format!("impl Keyed for R{k} {{"));
+        let e = g.expr(Ty::Int, 1, &me, 0);
+        g.line(1, &format!("pull key(self) -> Int {{ snuff {e} }}"));
+        // Now and then it writes the default methods itself.
+        if g.rng.chance(1, 3) {
+            let e = g.expr(Ty::Text, 1, &me, 0);
+            g.line(1, &format!("pull tag(self) -> Text {{ snuff {e} }}"));
+        }
+        if g.rng.chance(1, 3) {
+            g.line(
+                1,
+                "pull more(self, by: Int) -> Int { snuff by - self.key() }",
+            );
+        }
+        g.line(0, "}");
+    }
+    let mut keyed_enums = Vec::new();
+    for k in 0..g.enums.len() {
+        if g.rng.chance(2, 3) {
+            g.line(0, &format!("impl Keyed for E{k} {{"));
+            let key = g.rng.below(50);
+            g.line(1, &format!("pull key(self) -> Int {{ snuff {key} }}"));
+            g.line(0, "}");
+            keyed_enums.push(k);
+        }
+    }
+    g.line(0, "impl<T: Keyed> Keyed for Box<T> {");
+    g.line(1, "pull key(self) -> Int { snuff self.v.key() + 1 }");
+    g.line(0, "}");
+    // A value of a type that has the interface: by the first file's
+    // `impl`s, by the module's, or by both.
+    let value = |g: &mut Gen, deep: bool| -> String {
+        let mut kinds = vec![0, 1, 2, 3, 4, 7, 7];
+        if !g.recs.is_empty() {
+            kinds.extend([5, 5, 5]);
+        }
+        if !keyed_enums.is_empty() {
+            kinds.push(6);
+        }
+        let inner = |g: &mut Gen| match kinds[g.rng.below(kinds.len())] {
+            0 => format!("Mk {{ n: {} }}", g.expr(Ty::Int, 1, &scope, all)),
+            1 => g.expr(Ty::Int, 1, &scope, all),
+            2 => g.expr(Ty::Text, 1, &scope, all),
+            3 => g.expr(Ty::BoxInt, 1, &scope, all),
+            4 => g.expr(Ty::ListInt, 1, &scope, all),
+            5 => {
+                let k = g.rng.below(g.recs.len());
+                g.expr(Ty::Rec(k), 1, &scope, all)
+            }
+            // The other module's record, whose `impl` is there.
+            7 => format!("thing({})", g.expr(Ty::Int, 1, &scope, all)),
+            _ => {
+                let k = keyed_enums[g.rng.below(keyed_enums.len())];
+                g.expr(Ty::Enum(k), 1, &scope, all)
+            }
+        };
+        let v = inner(g);
+        if !deep {
+            return v;
+        }
+        match g.rng.below(6) {
+            0 => format!("Box {{ v: {v} }}"),
+            1 => format!("wrap({v})"),
+            2 => format!("wrap(Box {{ v: {v} }})"),
+            _ => v,
+        }
+    };
+    for i in 0..(4 + g.rng.below(6)) {
+        let v = value(&mut g, true);
+        let text = match g.rng.below(13) {
+            0 => format!("key_twice({v})"),
+            1 => format!("lib.key_twice({v})"),
+            2 => format!("tag_of({v})"),
+            3 => format!("key_of_any({v})"),
+            4 => format!("key_of_any({})", g.hidden(&v)),
+            5 => format!("through({v})"),
+            6 => {
+                let by = g.expr(Ty::Int, 1, &scope, all);
+                format!("more_of({v}, {by})")
+            }
+            7 => {
+                // Two of one type: a record of the file's, or a number.
+                let k = (!g.recs.is_empty()).then(|| g.rng.below(g.recs.len()));
+                let t = k.map_or(Ty::Int, Ty::Rec);
+                let (a, b) = (g.expr(t, 1, &scope, all), g.expr(t, 1, &scope, all));
+                format!("best({a}, {b}).key()")
+            }
+            8 => {
+                let k = (!g.recs.is_empty()).then(|| g.rng.below(g.recs.len()));
+                let t = k.map_or(Ty::Text, Ty::Rec);
+                let (a, b) = (g.expr(t, 1, &scope, all), g.expr(t, 1, &scope, all));
+                format!("sum_keys([{a}, {b}])")
+            }
+            // The method itself, where the checker knows the type: on a
+            // name, since `exhale (R { ... }).m()` is not read.
+            9 | 10 => {
+                g.line(0, &format!("stick w{i} = {v}"));
+                if g.rng.chance(1, 2) {
+                    format!("w{i}.key() + base_key")
+                } else {
+                    format!("w{i}.tag()")
+                }
+            }
+            11 => format!("lib.more_of({v}, lib.base_key)"),
+            _ => format!("key_twice(Mk {{ n: sum_keys([{v}]) }})"),
+        };
+        g.line(0, &format!("exhale {text}"));
+    }
+    g.line(0, "exhale first_thing");
+    let part = std::mem::take(&mut g.out);
+    let rest = base
+        .strip_prefix("strength medium\n")
+        .expect("the program starts with its strength");
+    let main = format!(
+        "strength medium\nuse lib\nuse lib.{{{FROM_LIB}}}\nuse things.{{Thing, thing, first_thing}}\n{rest}{part}"
+    );
+    let inlined: String = module
+        .lines()
+        .chain(things.lines().filter(|l| !l.starts_with("use ")))
+        .map(|l| format!("{}\n", l.strip_prefix("pub ").unwrap_or(l)))
+        .collect();
+    let one_file = format!(
+        "strength medium\n{inlined}{rest}{}",
+        part.replace("lib.", "")
+    );
+    Pair {
+        module: format!("strength medium\n{module}"),
+        things: format!("strength medium\n{things}"),
+        main,
+        one_file,
+    }
 }
 
 /// One function with a written result, whose body is a run of nested ways

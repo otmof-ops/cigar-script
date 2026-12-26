@@ -11,6 +11,19 @@ use std::collections::BTreeSet;
 pub trait Names {
     fn is_record(&self, name: &str) -> bool;
     fn is_enum(&self, name: &str) -> bool;
+    /// `module.Name` (#69), where `module` is a module the file uses by
+    /// that name: whether `Name` is a record or an enum of it, or what to
+    /// say. `None`: the file uses no module by that name.
+    fn in_module(&self, _module: &str, _name: &str) -> Option<Result<Kind, String>> {
+        None
+    }
+}
+
+/// What a module's type is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Record,
+    Enum,
 }
 
 /// Read one type starting at token `i`. `opt` holds the byte offsets of the
@@ -63,8 +76,17 @@ pub fn parse(
             Ty::Null
         }
         TokenKind::Ident(name) => {
-            let name = name.clone();
+            let mut name = name.clone();
             i += 1;
+            // `plan.Move`: a record or an enum of a module the file uses.
+            let mut of_module = None;
+            if let (TokenKind::Dot, TokenKind::Ident(second)) = (&toks[i].kind, &toks[i + 1].kind) {
+                if let Some(found) = names.in_module(&name, second) {
+                    of_module = Some(found.map_err(|m| (start, m))?);
+                    name = second.clone();
+                    i += 2;
+                }
+            }
             let mut args = Vec::new();
             if matches!(toks[i].kind, TokenKind::Lt) {
                 i += 1;
@@ -83,7 +105,11 @@ pub fn parse(
                 }
                 i += 1;
             }
-            named(&name, args, params, names).map_err(|m| (start, m))?
+            match of_module {
+                Some(Kind::Record) => Ty::Record(name, args),
+                Some(Kind::Enum) => Ty::Enum(name, args),
+                None => named(&name, args, params, names).map_err(|m| (start, m))?,
+            }
         }
         _ => return Err((i, "a type".into())),
     };

@@ -1,0 +1,58 @@
+strength medium
+# A module: not run on its own. A small library of collections over the
+# standard interfaces: what it asks of a type (`Hash`, `Eq`, `Ord`, `Show`),
+# the file that uses it says for its own records (#68).
+
+pub record Bag<T> { items: List<T> }
+
+pub pull bag_of<T>(items: List<T>) -> Bag<T> {
+  snuff Bag { items: items }
+}
+
+pub pull distinct<T: Hash + Eq>(b: Bag<T>) -> Int {
+  roll seen: Set<T> = Set.new()
+  for x in b.items {
+    seen.add(x)
+  }
+  snuff seen.len()
+}
+
+pub pull largest<T: Ord>(b: Bag<T>) -> T? {
+  roll best: T? = null
+  for x in b.items {
+    if best == null or x > best {
+      best = x
+    }
+  }
+  snuff best
+}
+
+pub pull index_of<T: Eq>(b: Bag<T>, want: T) -> Int {
+  roll i = 0
+  for x in b.items {
+    if x == want {
+      snuff i
+    }
+    i = i + 1
+  }
+  snuff -1
+}
+
+pub pull shown<T: Show>(b: Bag<T>) -> Text {
+  roll parts: List<Text> = []
+  for x in b.items {
+    parts.push(x.show())
+  }
+  snuff parts.join(" ")
+}
+
+# The module's own record with its own derives.
+pub record Key derive(Hash, Eq) { name: Text }
+
+pub pull keys_in(names: List<Text>) -> Int {
+  roll ks: List<Key> = []
+  for n in names {
+    ks.push(Key { name: n })
+  }
+  snuff distinct(bag_of(ks))
+}

@@ -277,6 +277,10 @@ pub struct ImplDecl {
     pub at: At,
     /// One of the prelude's impls for a built-in type (#38).
     pub builtin: bool,
+    /// The module that writes it, by its dotted name, when it is not this
+    /// file's own (#68): an `impl` is the whole program's, so a file has the
+    /// ones of every module it uses beside its own.
+    pub module: Option<String>,
 }
 
 /// A layer: `measure for Path = fs.size` (or `into`, or a layer declared
@@ -325,6 +329,27 @@ pub struct Program {
     /// What `derive` generated, for `cigar explain --derive`: the type, the
     /// interface, and the generated function as CigScript.
     pub derived: Vec<(String, String, String)>,
+    /// The file is lowered as a module of a program (#68): the `impl`s of
+    /// the files that use it are not among `impls`, so a method picked by
+    /// the value goes on to the program's dispatcher.
+    pub module: bool,
+    /// The functions of this file's `impl`s and default methods that stand
+    /// in its own text (#68), each with its parameters. In a module they are
+    /// inside the module's function, and the rest of the program reaches
+    /// them through the program's table of them.
+    pub impl_fns: Vec<(String, Vec<String>)>,
+    /// The helpers this file's lowered text calls that a program holds once
+    /// (#68): the names of [`crate::lower::SHARED`].
+    pub shared: std::collections::BTreeSet<String>,
+    /// The module that declares each record, enum and interface this file
+    /// has from a module, by the name: the module's dotted name.
+    pub origins: BTreeMap<String, String>,
+    /// The modules this file uses itself, by the name of each one's function
+    /// (`_cg_mod_tools_plan`).
+    pub uses: std::collections::BTreeSet<String>,
+    /// Every `pub stick` and `pub roll`, by the lowered offset of its
+    /// keyword: a file that uses the module reads it, so it is used.
+    pub public_bindings: std::collections::BTreeSet<usize>,
 }
 
 impl Program {
@@ -399,6 +424,16 @@ pub fn impl_fn_name(interface: &str, ty: &Ty, method: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     format!("_cg_impl_{interface}_{t}_{method}")
+}
+
+/// Is `name` a built-in type's, which no record, enum or type parameter
+/// may take (#70)? Where a file could declare one, every use of the name
+/// still meant the built-in, and the two were told apart by nothing a
+/// message could show. `Result` is the one a file may declare for itself.
+pub fn is_builtin_type(name: &str) -> bool {
+    name != "Result"
+        && (BUILTIN_TYPES.iter().any(|(n, _)| *n == name)
+            || SizedInt::ALL.iter().any(|(n, _)| *n == name))
 }
 
 /// The built-in type names, and what each means. Anything else that

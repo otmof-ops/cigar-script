@@ -174,18 +174,18 @@ page; until then the message carries the whole explanation.
 | `E1102` | check | a feature the file's strength allows, which this version has not built yet: names the issue it waits on. Today: `foreign`, `unchecked`, a `within` context other than `retry`, `parallel` and `timeout`, an operator on a record inside `${...}`, and `m[k] += x` on a map with keys that are not text |
 | `E1103` | check | a strength declaration that is not the first statement, or names no strength |
 | `E1104` | check | a name that starts `_cg_` or `__cg_`. As kind `internal`: the file lowered to CigScript cig refuses, which is a bug in `cigar` |
-| `E1105` | check | a reserved word where a name goes (`stick match = 1`), in a file whose strength reserves it; or `r#word` and `r_word` both written. The message names the word and offers `r#word`. Also, at medium and full, `type_of` declared at a file's top level (`pull type_of(v)`, `stick type_of = ...`, a `use` that brings one in): every check of a declared type asks cig's `type_of`. Inside a function the name is free |
+| `E1105` | check | a reserved word where a name goes (`stick match = 1`), in a file whose strength reserves it; or `r#word` and `r_word` both written. The message names the word and offers `r#word`. A record, an enum or a type parameter named like a built-in type (`record Set<T>`, `enum Text`, `pull f<Int>`; all but `Result`, which a file may declare): "`Set` is a built-in type", at the name, since wherever a type is written the name is the built-in one. Also, at medium and full, `type_of` declared at a file's top level (`pull type_of(v)`, `stick type_of = ...`, a `use` that brings one in): every check of a declared type asks cig's `type_of`. Inside a function the name is free |
 | `W1234` | warning | a name that shadows a keyword the file's strength does not reserve yet: "`match` will be a keyword if this file goes to medium" |
 | `W1230` | warning, error at full | an `Any` nobody wrote: a parameter of a top-level `pull` with no type that the body does not settle ("`x` is `Any`: write its type"), or a `roll` with no written type that a later assignment makes `Any`. An error at full and under `--deny any` |
 | `W1231` | warning | code after a `snuff`, `cough`, `break`, `continue`, or a `match` or `if` whose every branch ends: "this code can never run" |
-| `W1232` | warning | a `stick` or `roll`, a parameter, or a `use` that nothing reads; a name that starts `_` is meant |
+| `W1232` | warning | a `stick` or `roll`, a parameter, or a `use` that nothing reads; a name that starts `_` is meant, and a `pub stick` or `pub roll` is what the module gives, read by the files that use it |
 | `W1233` | warning | the result of a pure method (`xs.copy()`) or of a `-> T` function dropped; `_ = f()` says it is meant |
 
 **Types, records and `match`** (medium)
 
 | code | when |
 |---|---|
-| `E1201` | a value does not fit the type expected: a call's argument, an annotated `stick` or `roll`, a record or variant field, a list or map item. The span is on the value, with a note naming the signature or annotation |
+| `E1201` | a value does not fit the type expected: a call's argument, an annotated `stick` or `roll`, a record or variant field, a list or map item. The span is on the value, with a note naming the signature or annotation. Two types that are written alike (a type parameter named like a record) are said by where each comes from, never as "expected `Box`, found `Box`" |
 | `E1202` | a type that is not one: no record, enum or type parameter has that name; a type or a declaration written wrongly |
 | `E1203` | a type given the wrong number of type arguments (`List<Int, Text>`) |
 | `E1204` | a field a record does not have is read |
@@ -197,14 +197,14 @@ page; until then the message carries the whole explanation.
 | `E1211` | a `match` that does not cover every case: lists the missing ones |
 | `E1212` | a `match` or an arm `cigar` cannot read: a pattern it does not know, an arm with no `=>`, a `match` nested as an arm's result, or a `match` that is neither a statement nor bound by `stick`, `roll`, an assignment or `snuff` |
 | `E1213` | a block as the arm of a `match` used as a value |
-| `E1214` | a record that names a field twice, an enum that names a variant twice, or a record, enum or interface name declared twice |
+| `E1214` | a record that names a field twice, an enum that names a variant twice, or a record, enum or interface name declared twice: in the file, in the file and a module it uses (named), or in two modules the file uses (said at the second `use`) |
 | `E1215` | an assignment to a `stick`, a write through a `stick`-bound path (its field, element, or a mutating method), or an attempt to write a `ListView<T>` |
 | `E1216` | a call with the wrong number of arguments |
 | `E1217` | a `snuff` whose value is not the function's declared result; a `snuff` with no value, or a path that ends with none, in a function declared `-> T` |
 | `E1218` | a `cough` of a record the function's `coughs` list does not hold |
 | `E1219` | a `?` that cannot send its error anywhere: outside a function, inside a `pack`, in a function whose result is not a `Result`, on a value that is not a `Result`, or with an error that does not fit the function's. Also coughed at run time when an untyped value reaches `?` and is not a `Result` |
 | `E1230` | a type argument doesn't implement a bound: the type a call gives a bounded type parameter has no `impl` of one of its interfaces ("`Point` doesn't implement `Ord`, which `max` needs for `T`"); the hint names the bound and the `impl` to write. Also a generic `impl` whose pattern fits a type its own bound does not hold for, and an operator on a record or a bounded `T` with no `impl` of the operator's interface ("`Vec2` doesn't implement `Add`, which `+` needs"); and a `Map<K, V>` key or `Set<T>` element type without `Hash` or `Eq` |
-| `E1231` | `impl`s that break coherence: two `impl`s of one interface whose types can be the same type (named both, with the first one's line), or an `impl` of a module's interface for a type this file does not declare (an orphan) |
+| `E1231` | `impl`s that break coherence: two `impl`s of one interface whose types can be the same type (named both, with the first one's line, or its module when a module the file uses wrote it), or an `impl` of a module's interface for a type this file does not declare (an orphan) |
 | `E1232` | `derive(X)` on a record or enum with a field that does not implement `X` (named, with its type); `derive(Copy)` with a field that is not a copy type; `derive(Json)` with a field that has no JSON form; `derive(Default)` on an enum |
 | `E1210` | **at run time**: a value entering a typed place does not fit it (`E1210 double: n should be Int and is Text "x"`). For a list or map the message names the path to the first part that does not fit: `E1210 xs should be List<u8> and is List: xs[2] is 300, outside u8 (0 to 255)`, `m.users[0].age is Text "old", not u8`. The path starts at the name the value was given (`xs`, `m`, `Pixel.shades`), or at `value` for a place with no name of its own (a result, `json.parse<T>`) |
 
@@ -214,8 +214,9 @@ page; until then the message carries the whole explanation.
 |---|---|
 | `E1301` | a module that cannot be found; a module that does not check (names its first error, at the `use` line); a `use` that names no module; a file with no folder to find modules from |
 | `E1302` | modules that use each other in a cycle: names the cycle |
-| `E1303` | a name a module has but does not mark `pub`: a function or value brought in with braces, or a record or enum used by name |
-| `E1304` | a name a module does not have |
+| `E1303` | a name a module has but does not mark `pub`: a function or value brought in with braces, or a record or enum used by name or as `plan.Name` |
+| `E1304` | a name a module does not have: in the braces of a `use`, or a type written `plan.Name` |
+| `E1305` | **at run time**: a method of an `impl` a module writes, called before the module has run as far as the `impl`: from a function written above the `use` and called above it, or from a statement of the module that stands above its own `impl` and hands a value to another module's function. The module's own functions are no different: `plan.f` is there once `use tools.plan` has run |
 | `E1311` | an `impl` that leaves out a method its interface declares, or an `impl` written wrongly |
 | `E1312` | an `impl` method whose signature is not the interface's |
 | `E1313` | a method called on a type that has no `impl` giving it that method; a method a built-in type does not have (`n.len()` on an `Int`); on a bounded type parameter, a method none of its bounds declares |
@@ -243,8 +244,8 @@ page; until then the message carries the whole explanation.
 | `E1521` | a turn of a `parallel` loop writes a name, list, map or record declared outside the loop, directly or through a name for it made in the turn (`` `total` is written by every turn of a parallel loop ``) |
 | `E1522` | a `parallel … collect` or `reduce` body whose last line is not a value, or a `reduce` operator other than `+`, `*`, `min` or `max` |
 
-The run-time codes (`E1205`, `E1206`, `E1208`, `E1210`, `E1219`, `E1402`, `E1510` and
-`E1520`) are coughs whose message starts with the code. `try` and `ashtray`
+The run-time codes (`E1205`, `E1206`, `E1208`, `E1210`, `E1219`, `E1305`, `E1402`,
+`E1510` and `E1520`) are coughs whose message starts with the code. `try` and `ashtray`
 catch them, and the caught value has `code` and `message`.
 
 ```sh
@@ -294,8 +295,9 @@ base            = "Any" | "Null" | "Bool" | "Int" | "Float" | "Text" | "Path"
                 | "Map"  , [ "<" , [ type , "," ] , type , ">" ]   (* a key that is not text, #38 *)
                 | "Set"  , "<" , type , ">" ;                         (* #38 *)
 fn-type         = "(" , [ type , { "," , type } ] , ")" , "->" , type ;
-named           = name , [ "<" , type , { "," , type } , ">" ] ;
-                  (* a record, an enum or a type parameter *)
+named           = [ name , "." ] , name , [ "<" , type , { "," , type } , ">" ] ;
+                  (* a record, an enum or a type parameter; `plan.Move` is the
+                     record `Move` of the module used as `plan` *)
 
 (* full only *)
 sized           = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" ;
@@ -546,6 +548,96 @@ export          = "pub" , ( pull-decl | record-decl | enum-decl | interface-decl
 checked or run and binds it as `plan` (its last name). `use tools.plan.{Move}`
 binds the listed names. A module's body is wrapped in a function the first
 time a file uses it, and a file that uses a module runs the body itself.
+
+What a module declares, in the file that uses it:
+
+- **Its `pub` functions and values**, as `plan.f` and, brought in with
+  braces, as `f`. A function's signature holds either way: its parameters,
+  its result, and for a function with type parameters the bounds it asks of
+  what a call gives it (`E1230`). A `pub stick` is used by being `pub`: it is
+  never "never used" (`W1232`).
+- **Its `pub` records and enums are types** wherever the file writes one: a
+  parameter, a result, a `stick`, a field of the file's own record, what a
+  variant holds, an argument of another type (`List<Move>`), by the name
+  alone and as `plan.Move`, with their arguments (`boxes.Box<Int>`). One
+  that is not `pub` is `E1303`, one the module has not is `E1304`, and a
+  name that is no type at all is `E1202`, whose hint names the module that
+  has a `pub` type of that name when the folder holds one. The `use` may
+  come after the declaration that names the type.
+- **A record, enum or interface name is one thing in a program.** A value
+  carries its type by the name, so a file may not declare a name that a
+  module it uses declares (`pub` or not), and two modules of one file may
+  not share one: `E1214`, naming the module or the two.
+- **Its `pub` interfaces** are bounds and can be implemented here, for a
+  type this file declares (the orphan rule, `E1231`). An interface of the
+  prelude (`Eq`, `Hash`, ...) is the prelude's in every file: a module that
+  names one gives it to the files that use it as they would have it anyway.
+- **Its `impl`s are the whole program's** (#68), and so are this file's. A
+  method is found where the type is known (`r.area()` on a module's record
+  calls the module's `impl`), and a bounded function finds the `impl` of the
+  value it is handed wherever that was written: a module's
+  `pull total<T: Area>(xs: List<T>)` given a record of the file that uses
+  it, a record of a third module, or a generic `impl<T: Area> Area for
+  Box<T>` of either. A default method the `impl` left out is the
+  interface's, and calls the methods the `impl` wrote. Two `impl`s that
+  overlap are `E1231` whichever files they are in, said in the file that
+  can see both. Where a call gives a bounded type parameter a type with no
+  `impl` anywhere in the program, it is `E1230` at the call.
+
+```cigar tools/named.cigar
+strength medium
+
+pub interface Named {
+  pull id(self) -> Int
+  pull label(self) -> Text {
+    snuff "#" + str(self.id())
+  }
+}
+
+pub record Box<T> { item: T }
+
+pub pull id_twice<T: Named>(x: T) -> Int {
+  snuff x.id() * 2
+}
+```
+
+```cigar
+strength medium
+
+use tools.named
+use tools.named.{Named, Box, id_twice}
+
+record N { n: Int }
+
+impl Named for N {
+  pull id(self) -> Int {
+    snuff self.n
+  }
+}
+
+record Holder { b: Box<N>, spare: named.Box<Int>? }
+
+stick h = Holder { b: Box { item: N { n: 21 } }, spare: null }
+exhale id_twice(h.b.item)
+exhale h.b.item.label()
+```
+
+```sh
+$ cigar run main.cigar
+42
+#21
+```
+
+How it runs: the functions that pick an `impl` by the value
+(`_cg_dispatch_Named_id`) are written once, with the program, over the
+`impl`s of every file. A file that is the whole program picks beside the
+statement, among its own, as it always did; a module does the same among the
+`impl`s it knows and goes on to the program's for the rest. A module's own
+`impl` functions are inside the module's function, so the module puts them
+in a table (`_cg_impls`) where each `impl` stands, and another file's call
+goes through the table: an `impl` a module writes is there once the `use` of
+the module has run, as the module's functions are, and a call before that is
+`E1305`.
 
 ### `into`, `measure` and layers (medium, full; #13)
 

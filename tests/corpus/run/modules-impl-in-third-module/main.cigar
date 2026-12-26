@@ -1,0 +1,40 @@
+strength medium
+# RUN THIS FILE (run/modules-impl-in-third-module/main.cigar); tools/shapes.cigar
+# and tools/things.cigar are its modules. A bounded function of one module
+# finds the `impl` another module writes, and this file calls both modules'
+# `impl`s by the method (#68).
+
+use tools.shapes
+use tools.shapes.{Area, Square, total, bigger}
+use tools.things.{Rect, rect, two_rects, square_and_rect}
+
+record Dot { n: Int }
+
+impl Area for Dot {
+  pull area(self) -> Int {
+    snuff 0
+  }
+}
+
+pull describe<T: Area>(x: T) -> Text {
+  snuff "area " + str(x.area())
+}
+
+stick r = rect(3, 4)
+exhale total([r, rect(1, 1)])
+exhale total([Square { side: 3 }])
+exhale bigger(r, Square { side: 3 })
+exhale bigger(Dot { n: 1 }, r)
+exhale two_rects
+exhale square_and_rect()
+exhale r.area()
+exhale Square { side: 5 }.area()
+exhale r.scaled(2)
+exhale Square { side: 2 }.scaled(3)
+exhale Dot { n: 1 }.scaled(9)
+exhale shapes.area_times(r, 10)
+exhale shapes.area_times(Dot { n: 2 }, 10)
+exhale describe(r)
+exhale describe(Square { side: 4 })
+stick any: Any = r
+exhale any.area()

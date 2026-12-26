@@ -1,0 +1,7 @@
+strength medium
+# expect: E1105
+pull first<Int>(xs: List<Int>) -> Int {
+  snuff xs[0]
+}
+
+exhale first(["a"])

@@ -1,0 +1,32 @@
+strength medium
+# A method of an interface inside `${...}`: on a record, on a value nobody
+# typed, on a bounded `T`, on `Self` in a default method, and inside a text
+# that is itself inside `${...}`.
+
+interface Named {
+  pull id(self) -> Int
+  pull label(self) -> Text {
+    snuff "#${self.id()}"
+  }
+}
+
+record N { n: Int }
+
+impl Named for N {
+  pull id(self) -> Int {
+    snuff self.n
+  }
+}
+
+pull show_it<T: Named>(x: T) -> Text {
+  snuff "<${x.id()}>"
+}
+
+stick v = N { n: 7 }
+exhale "<${v.id()}>"
+stick a: Any = v
+exhale "<${a.id()}>"
+exhale show_it(N { n: 8 })
+exhale v.label()
+exhale "outer ${"inner ${v.id()}"}"
+exhale "two: ${v.id()} and ${N { n: 9 }.id()}"

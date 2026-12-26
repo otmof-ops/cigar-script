@@ -1,0 +1,9 @@
+strength medium
+# expect: E1230
+# A module's bounded function, given a record of this file's with no `impl`
+# of the bound: said here, where the call is (#68).
+use tools.named.{Named, id_twice}
+
+record Plain { n: Int }
+
+exhale id_twice(Plain { n: 21 })

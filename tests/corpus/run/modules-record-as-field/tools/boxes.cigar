@@ -1,0 +1,11 @@
+strength full
+# A module: not run on its own. Its record and its enum are the types of
+# fields in tools/crates.cigar and in main.cigar (#69).
+
+pub record Box<T> { item: T }
+
+pub enum Slot<T> { empty, full(value: T) }
+
+pub pull boxed<T>(item: T) -> Box<T> {
+  snuff Box { item: item }
+}

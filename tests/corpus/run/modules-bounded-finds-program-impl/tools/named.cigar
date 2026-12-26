@@ -1,0 +1,39 @@
+strength full
+# A module: not run on its own. Its bounded functions are called with types
+# of the file that uses it, whose `impl`s it cannot know (#68).
+
+pub interface Named {
+  pull id(self) -> Int
+  # A default method: an `impl` that leaves it out gets this one.
+  pull label(self) -> Text {
+    snuff "#" + str(self.id())
+  }
+}
+
+# The module's own `impl`, for a built-in type.
+impl Named for Int {
+  pull id(self) -> Int {
+    snuff self
+  }
+}
+
+pub pull id_twice<T: Named>(x: T) -> Int {
+  snuff x.id() * 2
+}
+
+pub pull label_of<T>(x: T) -> Text where T: Named {
+  snuff x.label()
+}
+
+pub pull sum_ids<T: Named>(xs: List<T>) -> Int {
+  roll total = 0
+  for x in xs {
+    total = total + x.id()
+  }
+  snuff total
+}
+
+# A value nobody typed: picked by the value when the program runs.
+pub pull id_of_any(x: Any) -> Int {
+  snuff x.id()
+}

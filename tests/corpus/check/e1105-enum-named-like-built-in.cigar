@@ -1,0 +1,5 @@
+strength medium
+# expect: E1105
+enum Text { short, long }
+
+exhale Text.short

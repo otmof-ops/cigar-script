@@ -1,0 +1,56 @@
+strength full
+# RUN THIS FILE (run/modules-bounded-finds-program-impl/main.cigar);
+# tools/named.cigar is its module. The module's bounded functions find the
+# `impl`s this file writes (#68).
+
+use tools.named.{Named, id_twice, label_of, sum_ids, id_of_any}
+
+record N { n: Int }
+
+impl Named for N {
+  pull id(self) -> Int {
+    snuff self.n
+  }
+}
+
+# A generic record, and a generic `impl` with a bound on its type parameter.
+record Box<T> { item: T }
+
+impl<T: Named> Named for Box<T> {
+  pull id(self) -> Int {
+    snuff self.item.id() + 1000
+  }
+  pull label(self) -> Text {
+    snuff "box of " + self.item.label()
+  }
+}
+
+enum Tag { small, big(size: Int) }
+
+impl Named for Tag {
+  pull id(self) -> Int {
+    match self {
+      small => { snuff 1 }
+      big(size) => { snuff size }
+    }
+  }
+}
+
+# A bounded function of this file's own, over the module's interface.
+pull first_id<T: Named>(b: Box<T>) -> Int {
+  snuff id_twice(b.item)
+}
+
+exhale id_twice(N { n: 21 })
+exhale id_twice(7)
+exhale id_twice(Box { item: N { n: 1 } })
+exhale id_twice(Box { item: Box { item: 2 } })
+exhale id_twice(Tag.big(size: 9))
+exhale label_of(N { n: 3 })
+exhale label_of(Box { item: N { n: 4 } })
+exhale label_of(Tag.small)
+exhale sum_ids([N { n: 1 }, N { n: 2 }, N { n: 3 }])
+exhale first_id(Box { item: N { n: 50 } })
+exhale id_of_any(N { n: 8 })
+exhale id_of_any(Box { item: 5 })
+exhale N { n: 6 }.label()

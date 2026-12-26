@@ -12,9 +12,11 @@ mod derive;
 mod impls;
 mod json;
 mod keyed;
+mod program;
 mod shapes;
 mod standard;
 pub use impls::SELF;
+pub use program::SHARED;
 pub use standard::{arith_op, ARITH};
 pub mod edits;
 pub mod ty;
@@ -178,6 +180,9 @@ pub struct Options<'a> {
     /// For the tests: a module's left-out checks are kept as ones that say
     /// so (`crate::check::check_file_source_audit`).
     pub audit: bool,
+    /// The file is a module of the program being checked, not the program
+    /// (#68): the `impl`s of the files that use it are not known here.
+    pub module: bool,
 }
 
 /// One pattern of a `match` arm.
@@ -279,6 +284,24 @@ struct L<'a> {
     /// The file declares a `pull attempt`: it is the file's, not the
     /// built-in's.
     user_attempt: bool,
+    /// The place in the order of edits for what goes in front of the
+    /// program's first line ([`program::Whole::head`]), kept before any
+    /// other edit.
+    head: usize,
+    /// The modules this file uses, by the name each is bound to (`plan` for
+    /// `use tools.plan`): its dotted name, and each record and enum it
+    /// declares with whether it is `pub` (#69, `plan.Move` as a type).
+    module_types: BTreeMap<String, ModuleTypes>,
+    /// The records, enums and interfaces this file has from a module: the
+    /// module's dotted name, by the name.
+    from_module: BTreeMap<String, String>,
+    /// The modules whose declarations this file already has.
+    brought: BTreeSet<String>,
+    /// A name two modules this file uses both declare: the function name of
+    /// the second, and what to say at its `use`.
+    clashes: Vec<(String, String)>,
+    /// Every `pub stick` and `pub roll`, at original offsets.
+    public_keys: Vec<usize>,
 }
 
 /// A function body being lowered, for `?`.
@@ -288,13 +311,33 @@ struct TryFn {
     used: bool,
 }
 
-struct Names<'b>(&'b BTreeSet<String>, &'b BTreeSet<String>);
+/// A module as a file uses it: its dotted name, and each record and enum
+/// it declares, with whether it is `pub`.
+type ModuleTypes = (String, BTreeMap<String, (bool, ty::Kind)>);
+
+struct Names<'b>(
+    &'b BTreeSet<String>,
+    &'b BTreeSet<String>,
+    &'b BTreeMap<String, ModuleTypes>,
+);
 impl ty::Names for Names<'_> {
     fn is_record(&self, n: &str) -> bool {
         self.0.contains(n)
     }
     fn is_enum(&self, n: &str) -> bool {
         self.1.contains(n)
+    }
+    fn in_module(&self, module: &str, name: &str) -> Option<Result<ty::Kind, String>> {
+        let (shown, types) = self.2.get(module)?;
+        Some(match types.get(name) {
+            Some((true, kind)) => Ok(*kind),
+            Some((false, _)) => Err(format!(
+                "E1303 `{name}` is in module `{shown}` but not exported"
+            )),
+            None => Err(format!(
+                "E1304 module `{shown}` has no record or enum `{name}`"
+            )),
+        })
     }
 }
 
@@ -373,11 +416,22 @@ pub fn lower(src: &str, opts: &Options) -> Lowered {
         try_depth: 0,
         tries_done: BTreeSet::new(),
         user_attempt: false,
+        head: 0,
+        module_types: BTreeMap::new(),
+        from_module: BTreeMap::new(),
+        brought: BTreeSet::new(),
+        clashes: Vec::new(),
+        public_keys: Vec::new(),
     };
+    l.prog.module = opts.module;
+    l.head = l.e.reserve();
     for (a, b, text) in raw_edits {
         l.e.replace(a, b, text);
     }
     l.reserved_names();
+    // The modules first: what they declare are types in this file's own
+    // declarations (#69), and their `impl`s are this file's too (#68).
+    l.modules_first();
     l.declarations();
     l.show = !l.prog.records.is_empty() || !l.prog.enums.is_empty();
     let end = l.toks.len() - 1; // Eof
@@ -696,7 +750,7 @@ impl<'a> L<'a> {
     }
 
     fn parse_ty(&mut self, i: usize) -> Option<(Ty, usize)> {
-        let names = Names(&self.record_names, &self.enum_names);
+        let names = Names(&self.record_names, &self.enum_names, &self.module_types);
         match ty::parse(&self.toks, i, &self.work, &self.opt, &self.tparams, &names) {
             Ok((t, n)) => {
                 // Sized numbers, bytes and channels are full's.
@@ -738,10 +792,97 @@ impl<'a> L<'a> {
                 } else {
                     format!("E1202 expected {m} here")
                 };
-                self.ty_err(at, m);
+                // A name that is no type here, which a module has (#69).
+                let elsewhere = self
+                    .ident(at)
+                    .filter(|_| m.contains("is not a type"))
+                    .and_then(|n| self.module_with_type(&n).map(|module| (n, module)));
+                match elsewhere {
+                    Some((n, module)) => {
+                        let (code, text) = split_code(&m);
+                        let sp = self.sp(at);
+                        self.err_hint(
+                            code,
+                            text,
+                            sp.start,
+                            sp.end,
+                            format!("module `{module}` has a `{n}`: `use {module}.{{{n}}}`"),
+                        );
+                    }
+                    None => self.ty_err(at, m),
+                }
                 None
             }
         }
+    }
+
+    /// The module that declares a `pub` record or enum `name`, when this
+    /// file uses none that does: one the program already uses, or a
+    /// `.cigar` file in the folder modules are found from, or one folder
+    /// below it. For a hint: nothing is checked by it.
+    fn module_with_type(&self, name: &str) -> Option<String> {
+        for m in self.opts.modules.borrow().values() {
+            let public = m.program.records.get(name).map(|r| r.public);
+            let public = public.or_else(|| m.program.enums.get(name).map(|e| e.public));
+            if public == Some(true) {
+                return Some(
+                    m.program
+                        .origins
+                        .get(name)
+                        .cloned()
+                        .unwrap_or(m.name.clone()),
+                );
+            }
+        }
+        let root = self
+            .opts
+            .root
+            .map(Path::to_path_buf)
+            .or_else(|| self.opts.file.and_then(Path::parent).map(Path::to_path_buf))?;
+        let own = self.opts.file.and_then(|f| std::fs::canonicalize(f).ok());
+        let declares = |path: &Path| {
+            if own.as_deref() == std::fs::canonicalize(path).ok().as_deref() {
+                return false;
+            }
+            let Ok(text) = std::fs::read_to_string(path) else {
+                return false;
+            };
+            text.lines().any(|l| {
+                ["pub record ", "pub enum "].iter().any(|kw| {
+                    l.trim_start().strip_prefix(kw).is_some_and(|rest| {
+                        rest.strip_prefix(name).is_some_and(|after| {
+                            !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                        })
+                    })
+                })
+            })
+        };
+        let files = |dir: &Path| -> Vec<PathBuf> {
+            let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            out.sort();
+            out.truncate(200);
+            out
+        };
+        let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_string());
+        let is_module = |p: &Path| p.extension().is_some_and(|x| x == "cigar") && p.is_file();
+        for p in files(&root) {
+            if is_module(&p) && declares(&p) {
+                return stem(&p);
+            }
+        }
+        for d in files(&root).into_iter().filter(|p| p.is_dir()) {
+            for p in files(&d) {
+                if is_module(&p) && declares(&p) {
+                    return Some(format!("{}.{}", stem(&d)?, stem(&p)?));
+                }
+            }
+        }
+        None
     }
 
     /// The byte offset where a type that ends before token `n` ends: after
@@ -799,6 +940,8 @@ impl<'a> L<'a> {
     /// declaration (in a function above it) still knows the name.
     fn declarations(&mut self) {
         let len = self.toks.len();
+        // The file's own `Result`, whatever a module it uses has.
+        let mut own_result = false;
         // Names first, so field types can name each other.
         for i in 0..len.saturating_sub(1) {
             let start = if self.is_word(i, "pub") { i + 1 } else { i };
@@ -809,14 +952,30 @@ impl<'a> L<'a> {
                 continue;
             }
             if let Some(n) = self.ident(start + 1) {
-                if self.is_word(start, "record") {
-                    self.record_names.insert(n);
+                let what = if self.is_word(start, "record") {
+                    "record"
                 } else if self.is_word(start, "enum") {
+                    "enum"
+                } else {
+                    continue;
+                };
+                if self.builtin_name(&n, what, start + 1) {
+                    // Refused where it is written (#70): no type of the name.
+                    continue;
+                }
+                if what == "record" {
+                    self.record_names.insert(n);
+                } else {
+                    own_result |= n == "Result";
                     self.enum_names.insert(n);
                 }
             }
         }
-        self.user_result = self.enum_names.contains("Result");
+        self.user_result = own_result;
+        if own_result && self.prog.enums.get("Result") == Some(&result_decl()) {
+            // A module's built-in `Result` steps aside for the file's own.
+            self.prog.enums.remove("Result");
+        }
         self.user_attempt = (0..len.saturating_sub(2))
             .any(|i| matches!(self.k(i), T::Pull) && self.is_word(i + 1, "attempt"));
         if !self.user_result && self.wants_result() {
@@ -829,7 +988,9 @@ impl<'a> L<'a> {
         while i < len.saturating_sub(1) {
             let public = self.is_word(i, "pub") && self.at_stmt_start(i);
             let s = if public { i + 1 } else { i };
-            if (public || self.at_stmt_start(i)) && self.ident(s + 1).is_some() {
+            let refused = self.ident(s + 1).is_some_and(|n| is_builtin_type(&n))
+                && (self.is_word(s, "record") || self.is_word(s, "enum"));
+            if (public || self.at_stmt_start(i)) && self.ident(s + 1).is_some() && !refused {
                 if self.is_word(s, "record") {
                     if let Some(r) = self.read_record(s, public) {
                         if !self.declared_twice(&r.name, s + 1) {
@@ -891,6 +1052,26 @@ impl<'a> L<'a> {
                 .any(|&q| q > 0 && matches!(self.work.as_bytes()[q - 1], b')' | b']'))
     }
 
+    /// A record, an enum or a type parameter named like a built-in type
+    /// (#70): `E1105` at the name, where it is written. True when refused.
+    fn builtin_name(&mut self, name: &str, what: &str, at: usize) -> bool {
+        if !is_builtin_type(name) {
+            return false;
+        }
+        let sp = self.sp(at);
+        let article = if what == "enum" { "an" } else { "a" };
+        self.err_hint(
+            "E1105",
+            format!("`{name}` is a built-in type: {article} {what} cannot take its name"),
+            sp.start,
+            sp.end,
+            format!(
+                "choose another name: wherever a type is written, `{name}` is the built-in one"
+            ),
+        );
+        true
+    }
+
     /// A record, enum or interface named like one declared above it: E1214,
     /// naming the line of the first.
     fn declared_twice(&mut self, name: &str, at: usize) -> bool {
@@ -902,8 +1083,22 @@ impl<'a> L<'a> {
             .or_else(|| self.prog.enums.get(name).map(|e| e.at))
             .or_else(|| self.prog.interfaces.get(name).map(|i| i.at));
         let Some(first) = first else { return false };
-        let line = self.lines.partition_point(|&s| s <= first.start);
         let sp = self.sp(at);
+        if let Some(module) = self.from_module.get(name).cloned() {
+            // The first is a module's (#69): its constructor, its tests and
+            // its place in a value's tag are the program's, by the name.
+            self.err_hint(
+                "E1214",
+                format!(
+                    "`{name}` is declared here and in module `{module}`: a record, enum or interface name is one thing in a program"
+                ),
+                sp.start,
+                sp.end,
+                format!("rename one of them; `{name}` here would be the module's"),
+            );
+            return true;
+        }
+        let line = self.lines.partition_point(|&s| s <= first.start);
         self.err_hint(
             "E1214",
             format!("`{name}` is declared twice: a record, enum or interface name is one thing in a file"),
@@ -922,6 +1117,14 @@ impl<'a> L<'a> {
         }
         let mut j = i + 1;
         while let Some(n) = self.ident(j) {
+            // Said once: a declaration's parameters are read twice.
+            if is_builtin_type(&n)
+                && !self.diags.iter().any(|d| {
+                    d.code == "E1105" && d.span.is_some_and(|s| s.start == self.sp(j).start)
+                })
+            {
+                self.builtin_name(&n, "type parameter", j);
+            }
             j += 1;
             let mut bounds = Vec::new();
             if matches!(self.k(j), T::Colon) {
@@ -1347,7 +1550,12 @@ impl<'a> L<'a> {
             }
         }
         match self.k(i).clone() {
-            T::Stick | T::Roll => self.binding(i, end),
+            T::Stick | T::Roll => {
+                if public {
+                    self.public_keys.push(self.sp(i).start);
+                }
+                self.binding(i, end)
+            }
             T::Pull => {
                 self.public_next = public;
                 self.pull_stmt(i, end, None)
@@ -1789,6 +1997,14 @@ impl<'a> L<'a> {
             let e = self.stmt_end(p, end);
             return e;
         }
+        if impl_of.is_some() {
+            // It stands in the file's own text: in a module, inside the
+            // module's function (#68).
+            self.prog.impl_fns.push((
+                sig.name.clone(),
+                sig.params.iter().map(|p| p.name.clone()).collect(),
+            ));
+        }
         // Typed parameters are checked as the body starts, on the line of
         // the `pull`, so a value that does not fit coughs there.
         let mut checks = String::new();
@@ -1960,8 +2176,7 @@ impl<'a> L<'a> {
         let saved_gens = std::mem::replace(&mut self.impl_generics, gens.clone());
         let close = self.matching(j);
         self.e.blank(self.src, self.sp(i).start, self.sp(j).end);
-        self.e
-            .blank(self.src, self.sp(close).start, self.sp(close).end);
+        let written = self.prog.impl_fns.len();
         let mut methods = Vec::new();
         let mut k = j + 1;
         while k < close {
@@ -1980,6 +2195,7 @@ impl<'a> L<'a> {
             }
             k += 1;
         }
+        self.close_impl(close, written);
         self.impl_generics = saved_gens;
         self.tparams = saved_tparams;
         self.prog.impls.push(ImplDecl {
@@ -1989,6 +2205,7 @@ impl<'a> L<'a> {
             methods,
             at: self.at_of(i, close),
             builtin: false,
+            module: None,
         });
         close + 1
     }
@@ -3621,9 +3838,9 @@ impl<'a> L<'a> {
 
     // ----- modules -------------------------------------------------------------------
 
-    /// `use tools.plan` / `use tools.plan.{Move, plan_moves}`.
-    fn use_stmt(&mut self, i: usize, end: usize) -> usize {
-        let e = self.stmt_end(i, end);
+    /// The module path and the names in braces of the `use` at token `i`,
+    /// which ends before token `e`.
+    fn use_parts(&self, i: usize, e: usize) -> (Vec<String>, Vec<String>) {
         let mut parts = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut j = i + 1;
@@ -3649,6 +3866,35 @@ impl<'a> L<'a> {
                 _ => j += 1,
             }
         }
+        (parts, names)
+    }
+
+    /// Every module the file uses, found and lowered before the file's own
+    /// declarations are read: a field may be of a module's record (#69),
+    /// and an `impl` a module writes is one this file's calls can reach
+    /// (#68). What is wrong with a `use` is said when its statement is
+    /// lowered, in the order of the file.
+    fn modules_first(&mut self) {
+        let said = self.diags.len();
+        let end = self.toks.len() - 1;
+        for i in 0..end {
+            if self.is_word(i, "use") && self.at_stmt_start(i) && self.ident(i + 1).is_some() {
+                let e = self.stmt_end(i, end);
+                let (parts, _) = self.use_parts(i, e);
+                if !parts.is_empty() {
+                    let at = (self.sp(i).start, self.sp(e - 1).end);
+                    self.load_module(&parts, at);
+                }
+            }
+        }
+        self.diags.truncate(said);
+        self.modules.clear();
+    }
+
+    /// `use tools.plan` / `use tools.plan.{Move, plan_moves}`.
+    fn use_stmt(&mut self, i: usize, end: usize) -> usize {
+        let e = self.stmt_end(i, end);
+        let (parts, names) = self.use_parts(i, e);
         let at = (self.sp(i).start, self.sp(e - 1).end);
         if parts.is_empty() {
             self.err(
@@ -3815,6 +4061,7 @@ impl<'a> L<'a> {
                     open: self.opts.open,
                     audit: self.opts.audit,
                     name: shown.clone(),
+                    module: true,
                 };
                 let m = (self.opts.compile)(&path, &shown, &src, &sub);
                 self.opts
@@ -3843,10 +4090,68 @@ impl<'a> L<'a> {
                 format!("`cigar check {}` shows where", m.path.display()),
             );
         }
-        // A module's `pub` interfaces can be bounds and `impl`s here (for a
-        // type this file declares: the orphan rule, #38).
+        if let Some((_, msg)) = self.clashes.iter().find(|c| c.0 == fname).cloned() {
+            self.err_hint(
+                "E1214",
+                msg,
+                at.0,
+                at.1,
+                "a record, enum or interface name is one thing in a program: rename one of them",
+            );
+        }
+        if self.brought.insert(fname.clone()) {
+            self.bring_in(&m, &shown, &fname);
+        }
+        self.modules.push(m.path.clone());
+        Some(m)
+    }
+
+    /// What a module declares, in this file: its `pub` records and enums are
+    /// types here and its `pub` interfaces can be bounds and `impl`s here
+    /// (for a type this file declares: the orphan rule, #38); its `impl`s
+    /// are this file's too (#68).
+    fn bring_in(&mut self, m: &Module, shown: &str, fname: &str) {
+        let local = shown.rsplit('.').next().unwrap_or(shown).to_string();
+        let mut types = BTreeMap::new();
+        for (n, r) in &m.program.records {
+            types.insert(n.clone(), (r.public, ty::Kind::Record));
+        }
+        for (n, e) in &m.program.enums {
+            types.insert(n.clone(), (e.public, ty::Kind::Enum));
+        }
+        self.module_types.insert(local, (shown.to_string(), types));
+        // The module that declares a name: the one this module has it from,
+        // when it has it from another.
+        let origin = |n: &str| {
+            m.program
+                .origins
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| shown.to_string())
+        };
+        // A name of this module that another module of this file has too.
+        let mut twice: Option<(String, String)> = None;
+        let mut taken = |l: &mut Self, n: &str| {
+            let from = origin(n);
+            match l.from_module.get(n) {
+                Some(first) if *first != from => {
+                    twice.get_or_insert((n.to_string(), first.clone()));
+                }
+                Some(_) => {}
+                None => {
+                    l.from_module.insert(n.to_string(), from);
+                }
+            }
+        };
         for (n, i) in &m.program.interfaces {
+            // The prelude's, which the module names: this file has it as
+            // the module does, and it is no module's own.
+            if m.program.standard.contains(n) {
+                self.standard_named(n);
+                continue;
+            }
             if i.public {
+                taken(self, n);
                 self.prog.foreign.insert(n.clone());
                 // A module's interface named like a standard one is the
                 // module's: the prelude's goes, with its impls.
@@ -3863,6 +4168,10 @@ impl<'a> L<'a> {
             }
         }
         for n in m.program.records.keys().chain(m.program.enums.keys()) {
+            // The built-in `Result` is every file's, and no module's own.
+            if !(n == "Result" && m.program.enums.get(n) == Some(&result_decl())) {
+                taken(self, n);
+            }
             self.prog.foreign.insert(n.clone());
         }
         // A module's `pub` records and enums are types here; the others stay
@@ -3871,7 +4180,7 @@ impl<'a> L<'a> {
             if r.public {
                 self.record_names.insert(n.clone());
             } else {
-                self.private_types.insert(n.clone(), shown.clone());
+                self.private_types.insert(n.clone(), origin(n));
             }
             self.prog
                 .records
@@ -3882,24 +4191,47 @@ impl<'a> L<'a> {
             if en.public {
                 self.enum_names.insert(n.clone());
             } else {
-                self.private_types.insert(n.clone(), shown.clone());
+                self.private_types.insert(n.clone(), origin(n));
             }
             self.prog
                 .enums
                 .entry(n.clone())
                 .or_insert_with(|| en.clone());
         }
+        // Its `impl`s, and those of the modules it uses: an `impl` is the
+        // whole program's. The prelude's come with the interface.
+        for im in m.program.impls.iter().filter(|im| !im.builtin) {
+            let known = self.prog.impls.iter().any(|x| {
+                x.interface == im.interface && x.for_ty == im.for_ty && x.module.is_some()
+            });
+            if !known {
+                let mut im = im.clone();
+                im.module.get_or_insert_with(|| shown.to_string());
+                self.prog.impls.push(im);
+            }
+        }
         if !self.prog.records.is_empty() || !self.prog.enums.is_empty() {
             self.show = true;
         }
-        self.modules.push(m.path.clone());
-        Some(m)
+        if let Some((n, first)) = twice {
+            self.clashes.push((
+                fname.to_string(),
+                format!("modules `{first}` and `{shown}` both declare `{n}`"),
+            ));
+        }
     }
 
     // ----- finish --------------------------------------------------------------------
 
     fn finish(mut self) -> Lowered {
         self.fill_defaults();
+        self.prog.origins = std::mem::take(&mut self.from_module);
+        self.prog.uses = std::mem::take(&mut self.brought);
+        // The program: this file and every module lowered for it (#68).
+        let whole = program::Whole::of(&self.prog, &self.opts.modules.borrow());
+        if let Some(head) = whole.head(&self.prog) {
+            self.e.wrap(self.head, 0, &head, 0, "");
+        }
         if let Some((a, b)) = self.e.overlap() {
             let mut d = Diagnostic::new(
                 DK::Internal,
@@ -3922,7 +4254,6 @@ impl<'a> L<'a> {
         text.push_str(APPENDED_MARK);
         text.push('\n');
         text.push_str(&self.appended);
-        text.push_str(&self.dispatchers());
         // The program's: records by name, every module, the prelude.
         text.push_str(PROGRAM_MARK);
         text.push('\n');
@@ -3944,7 +4275,10 @@ impl<'a> L<'a> {
         // What each record and enum holds: the tests that look inside a
         // value, and the tables for the path a boundary failure names.
         text.push_str(&shapes::shapes(&self.prog));
-        for (fname, m) in self.opts.modules.borrow().iter() {
+        // The dispatchers, the table of the modules' `impl` functions and
+        // the helpers files share.
+        text.push_str(&whole.text(&self.prog));
+        for (fname, m) in program::reached(&self.prog, &self.opts.modules.borrow()) {
             let (body, decls) = match &m.open {
                 Some((b, d)) if self.opts.open => (b, d),
                 _ => (&m.body, &m.decls),
@@ -3999,6 +4333,11 @@ impl<'a> L<'a> {
                 prog.parallel_fors.insert(l);
             }
         }
+        for o in self.public_keys {
+            if let Some(l) = applied.lowered(o) {
+                prog.public_bindings.insert(l);
+            }
+        }
         for (seq, off, t) in self.gen_bindings {
             if let Some(s) = applied.edit_start(seq) {
                 prog.bindings.insert(s + off, t);
@@ -4013,57 +4352,6 @@ impl<'a> L<'a> {
             modules: self.modules,
             withins: self.withins,
         }
-    }
-
-    /// `pull _cg_dispatch_Iface_m(self, ...)`, for a receiver whose type the
-    /// checker could not tell: picks the implementation by the value's tag,
-    /// or by its kind for text, numbers and lists, and otherwise calls the
-    /// method the value has itself.
-    fn dispatchers(&self) -> String {
-        let mut out = String::new();
-        for (iname, iface) in &self.prog.interfaces {
-            // A module's interface has its dispatcher in the module.
-            if self.prog.foreign.contains(iname) {
-                continue;
-            }
-            // A method with no `self` (`Default.default`) is called on a
-            // type, never picked by a value.
-            for m in iface
-                .methods
-                .iter()
-                .filter(|m| m.params.first().is_some_and(|p| p.name == "self"))
-            {
-                let params: Vec<String> = m
-                    .params
-                    .iter()
-                    .filter(|p| p.name != "self")
-                    .map(|p| p.name.clone())
-                    .collect();
-                let args = if params.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {}", params.join(", "))
-                };
-                let mut body = String::new();
-                // Only the impls that define the method (one that does not
-                // is E1311, reported by the checker).
-                for imp in
-                    self.prog.impls.iter().filter(|i| {
-                        i.interface == *iname && i.methods.iter().any(|x| x.name == m.name)
-                    })
-                {
-                    let f = impl_fn_name(iname, &imp.for_ty, &m.name);
-                    let test = impls::impl_test(&imp.for_ty, "self");
-                    body.push_str(&format!("  if {test} {{ snuff {f}(self{args}) }}\n"));
-                }
-                let plain = params.join(", ");
-                out.push_str(&format!(
-                    "pull _cg_dispatch_{iname}_{}(self{args}) {{\n{body}  snuff self.{}({plain})\n}}\n",
-                    m.name, m.name
-                ));
-            }
-        }
-        out
     }
 }
 

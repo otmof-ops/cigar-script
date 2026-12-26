@@ -1,0 +1,12 @@
+strength medium
+# A module: not checked on its own. Its `impl` is for every type.
+
+pub interface Tagged {
+  pull tag(self) -> Text
+}
+
+impl<T> Tagged for T {
+  pull tag(self) -> Text {
+    snuff "any"
+  }
+}

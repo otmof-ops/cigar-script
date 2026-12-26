@@ -1,0 +1,11 @@
+strength medium
+# expect: E1105
+# `Set<T>` is a built-in type: a record of that name is refused where it is
+# written (#70), not at every use of it.
+record Set<T> { items: List<T> }
+
+pull set_of<T>(items: List<T>) -> Set<T> {
+  snuff Set { items: items }
+}
+
+exhale set_of([1, 2]).items.len()

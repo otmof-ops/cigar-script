@@ -15,12 +15,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use cigarscript::check::{check_file_source, check_file_source_audit, Kind};
 use cigscript::burn::{Kernel, Mode};
 use cigscript::interp::Interp;
-use cigscript::value::Value;
 use wait_timeout::ChildExt;
 
 mod common;
@@ -122,9 +123,15 @@ impl std::io::Write for Stream {
     }
 }
 
-/// Run `text` on cig's tree-walker in this process. Starting `cigar` twice
-/// is most of what a small program takes, so this asks many times as many of
-/// them. The step budget is the one a script has by default.
+/// Of so many lowered texts, one runs on cig's tree-walker here.
+const WALKED: usize = 8;
+
+/// Run `text` in this process, on cig's VM as `cigar run` does, and one in
+/// [`WALKED`] on the tree-walker. A program's texts, with its checks left out
+/// and kept, are two lengths, so now and then its two runs are on two engines,
+/// and have to print the same. Starting `cigar` twice is most of what a small
+/// program takes, so this asks many times as many of them. The step budget is
+/// the one a script has by default.
 fn run_here(text: &str) -> Ran {
     let line =
         |d: &cigscript::diagnostics::Diagnostic| format!("error[{}]: {}\n", d.code, d.message);
@@ -136,17 +143,18 @@ fn run_here(text: &str) -> Ran {
     let mut cig = Interp::new(Kernel::ephemeral(Mode::Run));
     cig.out = Box::new(out.clone());
     cig.err = Box::new(err.clone());
-    let ended = cig.run_program(&program);
+    let on_the_vm = (text.len() % WALKED != 0)
+        .then(|| cigscript::lower::module_bytes(&program, "here.cig").ok())
+        .flatten()
+        .and_then(|bytes| cigscript::vm::open(bytes).ok());
+    let ended = match &on_the_vm {
+        Some(module) => cigscript::vm::run_script(&mut cig, module),
+        None => cig.run_program(&program),
+    };
     let (code, said) = match ended {
         Ok(()) => (cig.exit_requested.unwrap_or(0), String::new()),
         Err(d) => (1, line(&d)),
     };
-    // The top level's names hold its functions, and those hold the names. A
-    // process that ends with its script never asks; this one goes on, and
-    // each program would leave half a megabyte behind.
-    for name in cig.globals.visible_names() {
-        cig.globals.force_declare(&name, Value::Null, true);
-    }
     Some((code, out.text(), err.text() + &said))
 }
 
@@ -162,6 +170,8 @@ struct Audited {
     /// How it ended with the checks left out: the exit code, and the line
     /// of its error if it had one.
     ended: Option<(i32, String)>,
+    /// What it printed with the checks left out.
+    printed: Option<String>,
 }
 
 /// One program under the audit, run by the command: each text is a file of
@@ -216,6 +226,7 @@ fn audit_with(
         let said = err.lines().find(|l| l.starts_with("error[")).unwrap_or("");
         (*code, said.to_string())
     });
+    let printed = a.as_ref().map(|(_, out, _)| out.clone());
     let wrong = match (a, b) {
         (None, _) | (_, None) => Some(format!("{shown}: ran past the time allowed")),
         (Some((_, _, _)), Some((_, _, eb))) if coughed_left_out(&eb) => {
@@ -232,6 +243,7 @@ fn audit_with(
         left_out,
         wrong,
         ended,
+        printed,
     }
 }
 
@@ -1244,67 +1256,177 @@ fn from_env(name: &str, default: u64) -> u64 {
 /// Of so many random programs, one goes through the command too.
 const BY_THE_COMMAND: u64 = 100;
 
+/// Of so many random programs, one is also made in three files
+/// (otmof-ops/cigar-script#68): a module with an interface and functions
+/// bounded by it, and the program, which writes the `impl`s.
+const WITH_A_MODULE: u64 = 6;
+
+/// The program of a seed in three files and in one ([`well_typed::with_module`]),
+/// each under the audit, in a folder of its own under `dir`. What is wrong:
+/// with either by itself, or that the three files do not print what the one
+/// file prints.
+fn audit_with_module(one: u64, dir: &Path) -> (usize, Vec<String>) {
+    let pair = well_typed::with_module(one);
+    let shown = format!("seed {one} with its module");
+    let at = dir.join(format!("m{one}"));
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("lib.cigar"), &pair.module).unwrap();
+    std::fs::write(at.join("things.cigar"), &pair.things).unwrap();
+    let main = at.join("main.cigar");
+    std::fs::write(&main, &pair.main).unwrap();
+    let two = audit_with(&pair.main, Some(&main), &shown, |text, _| run_here(text));
+    let _ = std::fs::remove_dir_all(&at);
+    let single = audit_here(
+        &pair.one_file,
+        &format!("seed {one} with its module, in one file"),
+    );
+    let both = format!(
+        "--- lib.cigar\n{}--- things.cigar\n{}--- main.cigar\n{}",
+        pair.module, pair.things, pair.main
+    );
+    let mut wrong = Vec::new();
+    for (a, src) in [(&two, &both), (&single, &pair.one_file)] {
+        if let Some(e) = &a.refused {
+            wrong.push(format!("{shown}: does not check: {e}\n{src}"));
+        } else if let Some(w) = &a.wrong {
+            wrong.push(format!("{w}\n{src}"));
+        } else if let Some((code, said)) = a.ended.as_ref().filter(|e| e.0 != 0) {
+            wrong.push(format!("{shown}: ends {code}: {said}\n{src}"));
+        }
+    }
+    if wrong.is_empty() && two.printed != single.printed {
+        wrong.push(format!(
+            "{shown}: in three files it prints\n{}--- and in one file\n{}{both}",
+            two.printed.clone().unwrap_or_default(),
+            single.printed.clone().unwrap_or_default()
+        ));
+    }
+    (two.left_out, wrong)
+}
+
+/// Of random programs, so many share a process. What cig leaves behind of a
+/// program that has run goes with its process (otmof-ops/cig-script#408), and
+/// one that ends a process ends no other's.
+const SLICE: u64 = 100;
+
 /// `count` random well-typed programs, from `seed` on. Each has to check,
 /// run to its end without stopping on a type or on anything else, and print
 /// the same with every left-out check kept, none of which may fail
 /// (otmof-ops/cigar-script#22, "well-typed programs don't go wrong";
-/// otmof-ops/cig-compile#34's audit). They run in this process, and one in
-/// [`BY_THE_COMMAND`] by `cigar run` as well. (programs, checks left out,
-/// wrong).
+/// otmof-ops/cig-compile#34's audit). They run in this test's own processes, a
+/// [`SLICE`] in each, and one in [`BY_THE_COMMAND`] by `cigar run` as well.
+/// (programs, checks left out, wrong).
 fn well_typed_run(seed: u64, count: u64) -> (u64, usize, Vec<String>) {
-    let state = tempfile::tempdir().unwrap();
     let workers = std::thread::available_parallelism()
         .map(|n| n.get() as u64)
         .unwrap_or(2)
         .min(8)
         .min(count.max(1));
-    let results: Vec<(usize, Vec<String>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..workers)
-            .map(|w| {
-                let state = state.path().join(format!("w{w}"));
-                // The tree-walker recurses on the native stack, as deep as
-                // cig lets a script go.
-                let worker = std::thread::Builder::new().stack_size(256 << 20);
-                let run = move || {
-                    let dir = tempfile::tempdir().unwrap();
-                    let (mut left_out, mut wrong) = (0, Vec::new());
-                    let mut i = w;
-                    while i < count {
-                        let one = seed.wrapping_add(i);
-                        let src = well_typed::program(one);
-                        let shown = format!("seed {one}");
-                        let here = audit_here(&src, &shown);
-                        left_out += here.left_out;
-                        let by_the_command = (one % BY_THE_COMMAND == 0)
-                            .then(|| audit(&src, None, &shown, dir.path(), &state));
-                        for a in std::iter::once(here).chain(by_the_command) {
-                            if let Some(e) = a.refused {
-                                wrong.push(format!("{shown}: does not check: {e}\n{src}"));
-                            } else if let Some(w) = a.wrong {
-                                wrong.push(format!("{w}\n{src}"));
-                            } else if let Some((code, said)) = a.ended.filter(|e| e.0 != 0) {
-                                // It ran the same both ways, and it has to
-                                // run to its end.
-                                wrong.push(format!("{shown}: ends {code}: {said}\n{src}"));
-                            }
-                        }
-                        // A night's run stops at the first few: each is a
-                        // program to look at.
-                        if wrong.len() >= 5 {
-                            break;
-                        }
-                        i += workers;
-                    }
-                    (left_out, wrong)
-                };
-                worker.spawn_scoped(s, run).expect("a thread")
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    let slice = SLICE.min(count.div_ceil(workers)).max(1);
+    let next = AtomicU64::new(0);
+    let found = Mutex::new((0, Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let from = next.fetch_add(slice, Ordering::Relaxed);
+                // A night's run stops at the first few: each is a program to
+                // look at.
+                if from >= count || found.lock().unwrap().1.len() >= 5 {
+                    break;
+                }
+                let first = seed.wrapping_add(from);
+                let (left_out, wrong) = slice_apart(first, slice.min(count - from));
+                let mut found = found.lock().unwrap();
+                found.0 += left_out;
+                found.1.extend(wrong);
+            });
+        }
     });
-    let left_out = results.iter().map(|r| r.0).sum();
-    let wrong = results.into_iter().flat_map(|r| r.1).collect();
+    let (left_out, wrong) = found.into_inner().unwrap();
     (count, left_out, wrong)
+}
+
+/// What a slice's process says when it is through.
+const SLICE_SAID: &str = "a slice is through, checks left out: ";
+
+/// One slice, in a process of its own: this test binary, asked for the one
+/// test that runs a slice.
+fn slice_apart(seed: u64, count: u64) -> (usize, Vec<String>) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_slice_of_well_typed_programs", "--ignored"])
+        .args(["--nocapture", "--test-threads=1"])
+        .env("CIGAR_WELL_TYPED_SEED", seed.to_string())
+        .env("CIGAR_WELL_TYPED_COUNT", count.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the test binary starts");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let through = said
+        .lines()
+        .find_map(|l| l.strip_prefix(SLICE_SAID)?.parse().ok());
+    match through {
+        Some(left_out) if out.status.success() => (left_out, Vec::new()),
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let what = format!(
+                "the {count} programs from seed {seed}: {}\n{said}{err}",
+                out.status
+            );
+            (through.unwrap_or(0), vec![what])
+        }
+    }
+}
+
+/// `count` programs from `seed` on, one after the other: the checks left out,
+/// and what is wrong.
+fn slice_here(seed: u64, count: u64) -> (usize, Vec<String>) {
+    let (dir, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut left_out, mut wrong) = (0, Vec::new());
+    for one in (0..count).map(|i| seed.wrapping_add(i)) {
+        let src = well_typed::program(one);
+        let shown = format!("seed {one}");
+        let here = audit_here(&src, &shown);
+        left_out += here.left_out;
+        let by_the_command = (one % BY_THE_COMMAND == 0)
+            .then(|| audit(&src, None, &shown, dir.path(), state.path()));
+        for a in std::iter::once(here).chain(by_the_command) {
+            if let Some(e) = a.refused {
+                wrong.push(format!("{shown}: does not check: {e}\n{src}"));
+            } else if let Some(w) = a.wrong {
+                wrong.push(format!("{w}\n{src}"));
+            } else if let Some((code, said)) = a.ended.filter(|e| e.0 != 0) {
+                // It ran the same both ways, and it has to run to its end.
+                wrong.push(format!("{shown}: ends {code}: {said}\n{src}"));
+            }
+        }
+        if one % WITH_A_MODULE == 0 {
+            let (left, found) = audit_with_module(one, dir.path());
+            left_out += left;
+            wrong.extend(found);
+        }
+        if wrong.len() >= 5 {
+            break;
+        }
+    }
+    (left_out, wrong)
+}
+
+/// Not a test of its own: [`slice_apart`] asks for it, with a seed and a count.
+#[test]
+#[ignore = "a slice of the random programs, asked for by the tests that run them"]
+fn a_slice_of_well_typed_programs() {
+    let seed = from_env("CIGAR_WELL_TYPED_SEED", 1);
+    let count = from_env("CIGAR_WELL_TYPED_COUNT", 1);
+    // The tree-walker recurses on the native stack, as deep as cig lets a
+    // script go.
+    let (left_out, wrong) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || slice_here(seed, count))
+        .expect("a thread")
+        .join()
+        .expect("a slice that ends");
+    println!("\n{SLICE_SAID}{left_out}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 /// A name the generator takes from outside a function: a built-in's, or one
@@ -1335,6 +1457,98 @@ fn the_program_of_a_seed() {
         "{}",
         well_typed::program(from_env("CIGAR_WELL_TYPED_SEED", 20261226))
     );
+}
+
+/// The same in three files, and in one.
+#[test]
+#[ignore = "prints one program"]
+fn the_program_of_a_seed_with_its_module() {
+    let pair = well_typed::with_module(from_env("CIGAR_WELL_TYPED_SEED", 20261226));
+    println!(
+        "--- lib.cigar\n{}--- things.cigar\n{}--- main.cigar\n{}--- in one file\n{}",
+        pair.module, pair.things, pair.main, pair.one_file
+    );
+}
+
+/// The first file of a program in three files is the program of its seed,
+/// and the module's part of it holds what the next hole of #68's kind
+/// would be in: `impl`s of the module's interface in the first file, a
+/// generic one, and calls of the module's bounded functions.
+#[test]
+fn the_generator_makes_a_module_and_what_uses_it() {
+    let pairs: Vec<well_typed::Pair> = (0..200)
+        .map(|i| well_typed::with_module(20261226 + i))
+        .collect();
+    for (i, p) in pairs.iter().enumerate() {
+        let alone = well_typed::program(20261226 + i as u64);
+        let rest = alone.strip_prefix("strength medium\n").unwrap();
+        assert!(p.main.contains(rest), "seed {}", 20261226 + i);
+        assert!(p
+            .main
+            .starts_with("strength medium\nuse lib\nuse lib.{Keyed, "));
+        assert!(p.things.contains("impl Keyed for Thing {"));
+        assert!(p.module.contains("pub interface Keyed {"));
+        assert!(!p.one_file.contains("use lib") && !p.one_file.contains("pub "));
+    }
+    let with = |f: &dyn Fn(&well_typed::Pair) -> bool| pairs.iter().filter(|p| f(p)).count();
+    let made = [
+        (
+            "an impl for a record of the first file",
+            with(&|p| p.main.contains("impl Keyed for R")),
+        ),
+        (
+            "an impl for an enum of the first file",
+            with(&|p| p.main.contains("impl Keyed for E")),
+        ),
+        (
+            "a generic impl in the first file",
+            with(&|p| p.main.contains("impl<T: Keyed> Keyed for Box<T>")),
+        ),
+        (
+            "a default method written again",
+            with(&|p| p.main.contains("  pull tag(self) -> Text")),
+        ),
+        (
+            "a bounded function called by its name",
+            with(&|p| p.main.contains("exhale key_twice(")),
+        ),
+        (
+            "one called through the module",
+            with(&|p| p.main.contains("exhale lib.")),
+        ),
+        (
+            "a value nobody typed",
+            with(&|p| p.main.contains("exhale key_of_any(")),
+        ),
+        (
+            "the module's record around a value",
+            with(&|p| p.main.contains("wrap(")),
+        ),
+        (
+            "a result of the type handed in",
+            with(&|p| p.main.contains("exhale best(")),
+        ),
+        (
+            "a method called where the type is known",
+            with(&|p| p.main.contains(".tag()\n")),
+        ),
+        (
+            "a `where` clause in the module",
+            with(&|p| p.module.contains("where T: Keyed {\n")),
+        ),
+        (
+            "the other module's record handed to the module",
+            with(&|p| {
+                p.main
+                    .lines()
+                    .any(|l| l.starts_with("exhale ") && l.contains("thing("))
+            }),
+        ),
+    ];
+    for (what, n) in made {
+        assert!(n >= 10, "of 200 programs in three files, {n} have {what}");
+    }
+    println!("generator: of 200 programs in three files, {made:?}");
 }
 
 #[test]

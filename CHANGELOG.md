@@ -8,6 +8,53 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a module declares is usable in the program that uses it (#68, #69,
+  #70).**
+  - **An `impl` is the whole program's (#68).** A bounded function in a
+    module finds the `impl` the program writes for its own record: it checked
+    clean before and stopped at run time with `E404 map has no method`. The
+    same holds for a generic `impl`, an `impl` in a third module, a default
+    method, and a value nobody typed. The other way too: a program calls the
+    methods of an `impl` a module wrote (`E1313` and `E1230` before, with a
+    hint to write an `impl` that would have been an orphan), and a module
+    that writes an `impl` of its own interface can be used at all (`E1104`
+    before). Overlapping `impl`s in two files are `E1231`, naming the module.
+  - A module's function with type parameters brought in by name (`use
+    lib.{id_twice}`) is checked against its signature, as `lib.id_twice(x)`
+    was: its arguments, its result and its bounds (`E1230` where a type has
+    no `impl`). It was a plain variable, and nothing about a call was checked.
+  - A module that names an interface of the prelude (it uses a `Set`, it
+    derives `Eq`) no longer takes it away from the program: `roll s:
+    Set<Int>` and `derive(Eq)` in a program that uses such a module were
+    `E1230` and `E1232`.
+  - **A module's record or enum is the type of a field (#69)**, of a variant
+    and of anything else a file declares, by its name and as `lib.Box<Int>`.
+    A name that is no type is `E1202` as before, and the hint names the
+    module that has it.
+  - A record, enum or interface name that a file and a module it uses both
+    declare is `E1214`, naming the module (it was `E1104`, a bug report).
+  - **A record, an enum or a type parameter named like a built-in type is
+    refused where it is written (#70)**: `E1105`, "`Set` is a built-in type".
+    Two types that are written alike are told apart in `E1201` and `E1217`
+    by where each comes from, never as "expected `Set<T>`, found `Set<T>`".
+  - `W1232` ("never used") is no longer given for a `pub stick` or `pub
+    roll`: the files that use the module read it.
+  - What a file is lowered to: the functions that pick an `impl` by the
+    value, the built-in types' impls and the helpers of `derive`, sets and
+    keyed maps are written once with the program, after every file. A
+    one-file program's dispatcher beside a statement is the text it was.
+  - A module's own `impl` functions are inside the module's function: the
+    module puts them in the program's table where each `impl` stands, and
+    another file's call goes through it. A call before the module has run
+    that far is `E1305` at run time, in the module's name.
+  - The random programs (`tests/common/well_typed.rs`) also come in three
+    files: one seed in six is run as a module with an interface and
+    bounded functions, a second module with an `impl` for its own record,
+    and a program that writes more `impl`s and calls the functions with all
+    of them, and has to print what the same text prints in one file.
+  - They run on cig's VM now, as `cigar run` does, one text in eight on the
+    tree-walker, and a hundred share a process: what cig keeps of a program
+    that has run (otmof-ops/cig-script#408) goes with it.
 - **`cigar run` runs on cig's VM.** The program it builds carries the script's
   bytecode beside the text, as `cigcompile build --stage b` makes one, and no
   longer the text alone, which cig ran on its tree-walker. In instructions, one

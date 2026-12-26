@@ -1,0 +1,7 @@
+strength medium
+# expect: E1303
+use tools.boxes
+
+record Holder { h: boxes.Hidden }
+
+exhale boxes.hidden_n()

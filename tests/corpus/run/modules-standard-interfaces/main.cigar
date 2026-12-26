@@ -1,0 +1,56 @@
+strength medium
+# RUN THIS FILE (run/modules-standard-interfaces/main.cigar); tools/bag.cigar
+# is its module. The module's functions are bounded by the prelude's
+# interfaces; this file derives them, writes one by hand, and uses a set of
+# its own (#68).
+
+use tools.bag.{Bag, Key, bag_of, distinct, largest, index_of, shown, keys_in}
+
+record Point derive(Hash, Eq, Show) { x: Int, y: Int }
+
+record Version { major: Int, minor: Int }
+
+impl Ord for Version {
+  pull cmp(self, other: Version) -> Int {
+    if self.major != other.major {
+      snuff self.major - other.major
+    }
+    snuff self.minor - other.minor
+  }
+}
+
+impl Show for Version {
+  pull show(self) -> Text {
+    snuff str(self.major) + "." + str(self.minor)
+  }
+}
+
+stick points = bag_of([Point { x: 1, y: 2 }, Point { x: 1, y: 2 }, Point { x: 3, y: 4 }])
+exhale distinct(points)
+exhale index_of(points, Point { x: 3, y: 4 })
+exhale index_of(points, Point { x: 9, y: 9 })
+exhale shown(points)
+
+stick versions = bag_of([Version { major: 1, minor: 4 }, Version { major: 2, minor: 0 }, Version { major: 1, minor: 9 }])
+stick newest = largest(versions)
+if newest != null {
+  exhale newest.show()
+}
+exhale shown(versions)
+
+exhale distinct(bag_of([3, 1, 3, 2, 1]))
+exhale largest(bag_of([3, 9, 2]))
+exhale largest(bag_of(["pear", "apple"]))
+exhale index_of(bag_of(["a", "b"]), "b")
+exhale keys_in(["a", "b", "a"])
+exhale distinct(bag_of([Key { name: "k" }, Key { name: "k" }]))
+
+# A set of this file's own, beside the module's.
+roll own: Set<Point> = Set.new()
+own.add(Point { x: 0, y: 0 })
+own.add(Point { x: 0, y: 0 })
+exhale own.len()
+roll counts: Map<Int, Text> = {}
+counts[7] = "seven"
+exhale counts[7]
+exhale Point { x: 1, y: 1 } == Point { x: 1, y: 1 }
