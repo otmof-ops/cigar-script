@@ -23,13 +23,14 @@ project follows semantic versioning.
     run measures now. `inputs` no longer takes a FASTA file that no program
     wrote for an input.
   - [Systems speed](docs/systems-speed.md) is the page of its first published
-    run, 2026-12-26, with cig's own back end making the machine code: 25.7
+    run, 2026-12-26, with cig Flint making the machine code: 25.7
     times C's instructions in the geometric mean, where the set's very first
     run had 504, and 0.68 of the instructions of the same programs without
     their types, where it had 7.85. Each metric that is lost names its issue.
   - The kit records the machine's power profile with every round and every
-    build, and says what `hello` holds of its own apart from pages of its file
-    (`held`): 0.9 MB of 14.0.
+    build, makes every program once before it makes any again, so that a busy
+    disk can't slow both builds of one, and says what `hello` holds of its own
+    apart from pages of its file (`held`): 0.9 MB of 14.0.
 
 - **The random programs make more, and a second kind says what must be
   refused (#22).** `tests/common/well_typed.rs` now also makes enums and

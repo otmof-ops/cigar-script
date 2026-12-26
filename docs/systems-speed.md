@@ -42,7 +42,7 @@ Every number below is made by a named part of `bench/systems/run.py` from the ro
 | power profile during the rounds | performance |
 | power profile during the builds | performance |
 | first row (UTC) | 2026-12-26T04:00:48Z |
-| last row (UTC) | 2026-12-26T05:24:14Z |
+| last row (UTC) | 2026-12-26T05:52:42Z |
 | launcher's floor: wall, us | 94 |
 | launcher's floor: peak, kB | 128 |
 | launcher's floor: instructions | 155306 |
@@ -497,31 +497,31 @@ Wall time of the compiler for a clean build, milliseconds (the quicker of two). 
 
 | program | C | C++ | Rust | Zig | CigarScript | CigarScript, types off |
 |---|---:|---:|---:|---:|---:|---:|
-| `nbody` | 80.7 | 282.9 | 1437.0 | 7494.4 | 75.9 | 70.8 |
-| `spectral-norm` | 73.7 | 309.1 | 1446.2 | 7687.2 | 60.9 | 59.7 |
-| `fannkuch-redux` | 63.0 | 321.4 | 1430.4 | 7678.2 | 59.0 | 55.2 |
-| `mandelbrot` | 51.1 | 226.8 | 1432.8 | 7399.3 | 54.0 | 52.1 |
-| `binary-trees` | 113.3 | 459.1 | 1406.5 | 7480.3 | 57.1 | 59.6 |
-| `fasta` | 65.2 | 321.7 | 1464.5 | 7371.9 | 55.6 | 48.5 |
-| `k-nucleotide` | 88.0 | 474.6 | 1651.3 | 8033.8 | 56.8 | 48.3 |
-| `reverse-complement` | 59.2 | 296.6 | 1476.7 | 7559.0 | 153.2 | 159.6 |
-| `pidigits` | 127.4 | 415.5 | 1487.7 | 7696.9 | 70.3 | 71.1 |
-| `regex-redux` | 97.5 | 396.2 | 1490.5 | 7782.8 | 62.6 | 62.6 |
-| `json` | 179.4 | 717.1 | 1533.9 | 7650.5 | 77.3 | 77.8 |
-| `hashmap` | 69.0 | 305.8 | 1539.0 | 7598.8 | 62.5 | 68.0 |
-| `sort` | 50.6 | 318.1 | 1466.6 | 7957.9 | 50.7 | 51.3 |
-| `ray-tracer` | 116.2 | 339.6 | 1437.7 | 7406.5 | 78.5 | 67.0 |
-| `hello` | 39.5 | 210.4 | 1372.5 | 7324.5 | 50.2 | 43.3 |
-| `tail` | 56.1 | 320.3 | 1460.1 | 7603.0 | 63.6 | 58.2 |
-| **all sixteen** | 1329.8 | 5715.2 | 23533.4 | 121725.2 | 1088.2 | 1053.0 |
+| `nbody` | 80.4 | 288.2 | 1431.9 | 7462.1 | 73.4 | 75.2 |
+| `spectral-norm` | 74.5 | 310.2 | 1430.9 | 7419.9 | 63.0 | 64.1 |
+| `fannkuch-redux` | 63.1 | 329.1 | 1431.6 | 7465.7 | 62.0 | 59.9 |
+| `mandelbrot` | 53.0 | 218.9 | 1410.3 | 7357.8 | 54.0 | 64.3 |
+| `binary-trees` | 113.3 | 452.5 | 1419.8 | 7375.8 | 54.2 | 53.8 |
+| `fasta` | 68.0 | 330.2 | 1462.0 | 7456.5 | 63.3 | 51.6 |
+| `k-nucleotide` | 88.7 | 486.8 | 1642.4 | 8064.6 | 56.4 | 49.0 |
+| `reverse-complement` | 58.7 | 295.9 | 1475.1 | 7549.6 | 54.8 | 58.1 |
+| `pidigits` | 128.3 | 419.6 | 1484.3 | 7608.7 | 68.6 | 69.6 |
+| `regex-redux` | 99.6 | 392.6 | 1481.3 | 7644.7 | 69.9 | 63.2 |
+| `json` | 180.5 | 724.7 | 1538.7 | 7750.2 | 80.1 | 82.8 |
+| `hashmap` | 72.4 | 307.9 | 1534.3 | 7596.2 | 62.7 | 72.8 |
+| `sort` | 50.6 | 323.6 | 1470.5 | 7755.2 | 52.5 | 54.1 |
+| `ray-tracer` | 119.7 | 344.5 | 1425.6 | 7393.0 | 79.2 | 66.3 |
+| `hello` | 41.1 | 210.5 | 1395.9 | 7504.2 | 47.4 | 50.1 |
+| `tail` | 55.4 | 319.4 | 1475.0 | 7518.4 | 55.9 | 49.0 |
+| **all sixteen** | 1347.4 | 5754.5 | 23509.6 | 120922.6 | 997.4 | 983.9 |
 
 A clean build / a build after one line is added, for three programs:
 
 | program | C | C++ | Rust | Zig | CigarScript | CigarScript, types off |
 |---|---:|---:|---:|---:|---:|---:|
-| `hello` | 39.5 / 39.6 | 210.4 / 207.0 | 1372.5 / 1368.0 | 7324.5 / 7674.2 | 50.2 / 47.0 | 43.3 / 57.4 |
-| `nbody` | 80.7 / 79.1 | 282.9 / 281.9 | 1437.0 / 1442.9 | 7494.4 / 7602.7 | 75.9 / 84.5 | 70.8 / 80.7 |
-| `json` | 179.4 / 181.5 | 717.1 / 721.0 | 1533.9 / 1528.6 | 7650.5 / 7730.5 | 77.3 / 93.2 | 77.8 / 78.4 |
+| `hello` | 41.1 / 38.5 | 210.5 / 209.7 | 1395.9 / 1397.3 | 7504.2 / 7442.5 | 47.4 / 54.0 | 50.1 / 49.6 |
+| `nbody` | 80.4 / 80.8 | 288.2 / 288.6 | 1431.9 / 1470.3 | 7462.1 / 7575.5 | 73.4 / 81.1 | 75.2 / 73.4 |
+| `json` | 180.5 / 184.6 | 724.7 / 726.0 | 1538.7 / 1532.6 | 7750.2 / 7882.2 | 80.1 / 158.9 | 82.8 / 87.8 |
 
 CigarScript's build is short because cigcompile does not compile a runtime: it lowers the program, makes its machine code and appends both. The other side of that is the size table.
 
@@ -561,7 +561,7 @@ Packed arithmetic instructions in each program's own functions (`SPEC.md` B5), a
 | `sort` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 81 |
 | `ray-tracer` | 18 | 18 | 16 | 51 | 18 | 18 | 15 | 39 |
 
-CigarScript is not in this table: its machine code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig's own, has no vectorizer, and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/own/x64.rs`). That is a reading of its source, not a count; the count is owed. otmof-ops/cig-compile#177
+CigarScript is not in this table: its machine code is in the appended program, not in the file's text, so `objdump` does not see it. The back end that made every program here, cig Flint, has no vectorizer, and its instruction table has only the scalar forms (`addsd`, `mulsd`, `sqrtsd`; cig-compile's `crates/cig-codegen/src/flint/x64.rs`). That is a reading of its source, not a count; the count is owed. otmof-ops/cig-compile#177
 
 ## The tail
 
@@ -585,7 +585,7 @@ The last column says how often the reader fell behind (two answers arrived in on
 - **The bounds checks alone,** and a program built with no step count in it (see the costs table).
 - **What CigarScript's machine code is,** instruction by instruction, and with it SIMD: the kit reads an ELF file's text and cannot read the code a CigarScript program carries.
 - **Where the tail's median goes** in a CigarScript program, and whether it has a tail of its own.
-- **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default back end.
+- **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default one, cig Flint, which is cig's own.
 - **The other strengths** as sides of their own. `types off` is the typed program with its types off; a mild version of each program was not written.
 - **The rest of the issue's list:** copying and hashing 1 GB, a compressor, an HTTP server, cig-compile compiling itself, and the libraries' own JSON and regular expressions in Rust, C++ and Zig (`serde_json`, `simdjson`, `std::regex`, `std.json`).
 - **Floating-point numbers in JSON,** and binary output.
