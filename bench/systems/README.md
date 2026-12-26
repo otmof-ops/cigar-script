@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-The same sixteen programs in CigarScript, Rust, C, C++ and Zig, one algorithm each, with a kit that builds every side, checks every output and measures every metric otmof-ops/cigar-script#49 names. `SPEC.md` says what is compared, why it is fair, and how every number is made. A run's paper is `docs/systems-speed.md`; there is none yet.
+The same sixteen programs in CigarScript, Rust, C, C++ and Zig, one algorithm each, with a kit that builds every side, checks every output and measures every metric otmof-ops/cigar-script#49 names. `SPEC.md` says what is compared, why it is fair, and how every number is made. The last run's paper is [Systems speed](../../docs/systems-speed.md).
 
 | file | what it is |
 |---|---|
@@ -41,15 +41,15 @@ python3 bench/systems/check.py --rows $R/rows.jsonl --numbers $R/numbers.json \
 
 A `cigcompile` built from a commit pins a cig that may not be released: name that cig with `--runtime /path/to/cig`, or its programs run on the last release and get no native code.
 
-`all` is `tools build inputs expect check floor time count startup calls tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
+`all` is `tools build inputs expect check floor time count startup calls held tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
 
-The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest.
+The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest. Every round and every build records the machine's power profile too: a laptop in `power-saver` runs all of this and says nothing.
 
 ## Which number comes from which part
 
 | the paper's table | part of `run.py` |
 |---|---|
-| times, spreads, memory | `time` |
+| times, spreads, memory | `time`; `held` (what `hello` holds as it ends, its own memory apart from its file) |
 | instructions, and every ratio by instructions | `count` (and `floor`) |
 | start-up | `startup`, `calls` (the system calls of one `hello`), `costs` (what a program with a loop does once) |
 | size, what a program adds to the runtime, build time, same bytes, how much became native code and why none did | `build` |
@@ -65,11 +65,11 @@ Write it in all five languages with one algorithm, give it a row in `run.py`'s `
 
 ## A dry run
 
-`run.py --sizes FILE` takes its sizes from a JSON file (`{"nbody": {"small": 2000, "full": 20000}, ...}`; a program the file does not name keeps its own), and `--only` and `--sides` cut the set down. With `--rounds 2 --runs 20` the whole chain, the page included, is a few minutes plus the compilers' time. Its numbers mean nothing; it shows that every part still runs and that `check.py` still agrees.
+`run.py --sizes FILE` takes its sizes from a JSON file (`{"nbody": {"small": 2000, "full": 20000}, ...}`; a program the file does not name keeps its own), and `--only` and `--sides` cut the set down. A program that reads a FASTA file needs `fasta` named beside it in `--only`: `inputs` ends with an error when the program that writes the file is not built or writes nothing. With `--rounds 2 --runs 20` the whole chain, the page included, is a few minutes plus the compilers' time. Its numbers mean nothing; it shows that every part still runs and that `check.py` still agrees.
 
 ## The issues' numbers
 
-The template names the issue that holds each loss as `{{issue:NAME}}`. `report.py` and `check.py` fill those from `--issues FILE`, a JSON object (`{"start-up": "otmof-ops/cig-compile#36", ...}`); `run-and-render.sh` passes `bench/systems/issues.json` when it is there. Without a file the places stay as they are written, braces and all, so a page made before its issues exist cannot be taken for a finished one. The names: `native-whole`, `native-loops`, `map-removal`, `text-slice`, `peak-memory`, `start-up`, `size`, `tail`, `simd`.
+The template names the issue that holds each loss as `{{issue:NAME}}`. `report.py` and `check.py` fill those from `--issues FILE`, a JSON object (`{"start-up": "otmof-ops/cig-compile#36", ...}`); `run-and-render.sh` passes `bench/systems/issues.json` when it is there. Without a file the places stay as they are written, braces and all, so a page made before its issues exist cannot be taken for a finished one. The names: `native-whole`, `native-loops`, `map-keys`, `peak-memory`, `start-up`, `size`, `tail`, `simd`.
 
 ## A run beside an earlier one
 

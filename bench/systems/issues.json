@@ -1,0 +1,10 @@
+{
+  "native-whole": "otmof-ops/cig-compile#175",
+  "native-loops": "otmof-ops/cig-compile#176",
+  "map-keys": "otmof-ops/cigar-script#65",
+  "peak-memory": "otmof-ops/cig-compile#35",
+  "start-up": "otmof-ops/cig-compile#36",
+  "size": "otmof-ops/cig-compile#36",
+  "tail": "otmof-ops/cig-compile#178",
+  "simd": "otmof-ops/cig-compile#177"
+}

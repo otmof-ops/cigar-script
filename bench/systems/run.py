@@ -32,6 +32,7 @@ The parts, each asked for by name, in the order they are usually run:
     count     instructions and cycles of one performance core, under `sudo -n perf stat`
     startup   `hello`, many runs of each side
     calls     the system calls one `hello` makes, by `strace -c`
+    held      what one `hello` holds as it ends: its own memory, and pages of its file
     tail      100,000 equal small requests: the time between one answer and the next
     simd      packed SIMD arithmetic in each program's own functions (objdump)
     costs     what a loop turn costs in machine instructions, by running two sizes and subtracting; for
@@ -74,14 +75,14 @@ SIZES = {
     "spectral-norm": {"small": 2000, "full": 2000},
     "fannkuch-redux": {"small": 11, "full": 11},
     "mandelbrot": {"small": 4500, "full": 4500},
-    "binary-trees": {"small": 14, "full": 17},
+    "binary-trees": {"small": 16, "full": 17},
     "fasta": {"small": 3000000, "full": 3000000},
-    "k-nucleotide": {"small": 40000, "full": 500000, "input": "fasta"},
+    "k-nucleotide": {"small": 500000, "full": 500000, "input": "fasta"},
     "reverse-complement": {"small": 1500000, "full": 5000000, "input": "fasta"},
     "pidigits": {"small": 2000, "full": 2000},
     "regex-redux": {"small": 20000, "full": 200000, "input": "fasta"},
     "json": {"small": 10000, "full": 195000, "input": "json"},
-    "hashmap": {"small": 20000, "full": 1000000},
+    "hashmap": {"small": 1000000, "full": 1000000},
     "sort": {"small": 10000000, "full": 10000000},
     "ray-tracer": {"small": 360, "full": 2048},
     "tail": {"small": 100000, "full": 100000},
@@ -140,6 +141,12 @@ def read(path):
             return f.read()
     except OSError:
         return ""
+
+
+def power_profile():
+    """The machine's own power setting, or "" where Linux has none: it decides how fast a core runs, the
+    governor does not say it, and something may change it between two builds or two rounds."""
+    return read("/sys/firmware/acpi/platform_profile").strip()
 
 
 class Kit:
@@ -265,7 +272,7 @@ class Kit:
                 "CIG_SEAL_KEY": "file", "CIG_REPORTS": "never", "CIG_DOCTOR": "0", "NO_COLOR": "1"}
 
     def start(self, command, env, *, memory=MEMORY, seconds=RUN_SECONDS, cpu=None, count=1, perf=False,
-              gaps=None, stdin=None, tag="run"):
+              gaps=None, stdin=None, held=False, tag="run"):
         """One program through limited.sh and launch. Returns (reports, stdout path, stderr text, counts)."""
         base = self.dir("runs", tag)
         out, err, report, perf_out = base + ".out", base + ".err", base + ".report", base + ".perf"
@@ -286,6 +293,8 @@ class Kit:
             launch += ["-n", str(count), "-r", report]
         if gaps:
             launch += ["-T", gaps, "-C", str(self.a.reader_cpu)]
+        if held:
+            launch += ["-m"]
         full = [self.limited, memory, str(seconds), "--"]
         if perf:
             full += ["sudo", "-n", "taskset", "-c", str(cpu), self.tools["perf"], "stat", "-x,", "-e", EVENTS,
@@ -296,7 +305,8 @@ class Kit:
             f = line.split("\t")
             reports.append({"wall_ns": int(f[0]), "user_us": int(f[1]), "sys_us": int(f[2]),
                             "peak_kb": int(f[3]), "minor_faults": int(f[4]), "major_faults": int(f[5]),
-                            "status": int(f[6])})
+                            "status": int(f[6]),
+                            **({"anon_kb": int(f[7]), "file_kb": int(f[8])} if len(f) > 8 else {})})
         counts = {}
         for line in read(perf_out).splitlines():
             f = line.split(",")
@@ -387,10 +397,12 @@ class Kit:
         if os.path.lexists(exe):
             os.remove(exe)
         command, env = self.build_command(program, side, src, exe)
+        profile = power_profile()
         reports, out, err, _ = self.start(command, env, memory=BUILD_MEMORY, seconds=BUILD_SECONDS,
                                           tag="build-%s-%s-%s" % (program, side, kind))
         ok = bool(reports) and reports[0]["status"] == 0 and os.path.exists(exe)
-        fields = {"program": program, "side": side, "kind": kind, "status": "ok" if ok else "failed"}
+        fields = {"program": program, "side": side, "kind": kind, "status": "ok" if ok else "failed",
+                  **({"profile": profile} if profile else {})}
         if reports:
             fields.update({k: reports[0][k] for k in ("wall_ns", "user_us", "sys_us", "peak_kb")})
         if not ok:
@@ -516,7 +528,15 @@ class Kit:
             path = os.path.join(self.dir("inputs"), "fasta-%d.txt" % n)
             made = {}
             for side in ("c", "rust"):
-                _, out, err, _ = self.start([self.exe("fasta", side), str(n)], {}, tag="input-%s" % side)
+                exe = self.exe("fasta", side)
+                if not os.path.isfile(exe):
+                    raise SystemExit("run.py: fasta %d: %s is not built; a program that reads a FASTA file needs "
+                                     "`fasta` built too (name it in --only)" % (n, exe))
+                reports, out, err, _ = self.start([exe, str(n)], {}, tag="input-%s" % side)
+                # Two programs that both wrote nothing agree as well: an input is a run that ended 0 and has bytes.
+                if not reports or reports[0]["status"] != 0 or os.path.getsize(out) == 0:
+                    raise SystemExit("run.py: fasta %d: the %s program did not write the file (%s)"
+                                     % (n, side, err.strip()[:200] or "no output"))
                 made[side] = sha256_file(out)
                 if side == "c":
                     shutil.copyfile(out, path)
@@ -630,12 +650,13 @@ class Kit:
             order = list(pairs)
             rng.shuffle(order)
             load = read("/proc/loadavg").split()[0]
+            profile = power_profile()
             for program, side, size in order:
                 reports, out, err, _ = self.start(self.run_args(program, side, size), self.run_env(program, side),
                                                   cpu=self.a.cpu, tag="time")
                 status, why = self.verdict(program, size, reports, out, err)
                 fields = {"program": program, "side": side, "size": size, "round": rnd, "status": status,
-                          "load": float(load)}
+                          "load": float(load), **({"profile": profile} if profile else {})}
                 if reports:
                     fields.update({k: reports[0][k] for k in ("wall_ns", "user_us", "sys_us", "peak_kb",
                                                               "minor_faults", "major_faults")})
@@ -684,6 +705,18 @@ class Kit:
             ok = bool(reports) and reports[0]["status"] == 0 and calls is not None
             self.row("calls", side=side, status="ok" if ok else "failed", calls=calls, failed=failed, opens=opens or 0)
         print("system calls counted", flush=True)
+
+    def part_held(self):
+        """What `hello` holds as it ends: its own memory, and pages of files, which are its own file's."""
+        for program, side, size in self.measured(["hello"], sizes=("small",)):
+            reports, out, err, _ = self.start(self.run_args(program, side, size), self.run_env(program, side),
+                                              cpu=self.a.cpu, held=True, tag="held")
+            status, why = self.verdict(program, size, reports, out, err)
+            fields = {k: reports[0].get(k) for k in ("anon_kb", "file_kb")} if reports else {}
+            if status == "ok" and min((v if v is not None else -1) for v in fields.values()) < 0:
+                status, why = "failed", "/proc said nothing at its exit"
+            self.row("held", side=side, status=status, **fields, **({"why": why} if status != "ok" else {}))
+        print("what hello holds read", flush=True)
 
     def part_tail(self):
         n = self.a.requests
@@ -851,7 +884,7 @@ def mandelbrot_turns(n):
     return turns
 
 
-PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "calls", "tail", "simd",
+PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "calls", "held", "tail", "simd",
          "costs", "phases"]
 
 

@@ -60,6 +60,8 @@ def compute(rows):
             last["phases", r["side"], r.get("n")] = r
         elif part == "calls":
             last["calls", r["side"]] = r
+        elif part == "held":
+            last["held", r["side"]] = r
         elif part in ("time", "count"):
             many.setdefault((part, r["program"], r["side"], r["size"]), []).append(r)
         elif part == "startup":
@@ -220,6 +222,9 @@ def compute(rows):
             k["calls." + key[1]] = (str(r["calls"]), r["calls"])
             k["calls-opens." + key[1]] = (str(r["opens"]), r["opens"])
             k["calls-failed." + key[1]] = (str(r["failed"]), r["failed"])
+        if key[0] == "held" and r["status"] == "ok":
+            for name, member in (("own", "anon_kb"), ("file", "file_kb")):
+                k["held-%s.%s" % (name, key[1])] = ("%.1f" % (r[member] * 1024 / 1e6), r[member])
 
     # hashmap, phase by phase
     phase_sizes = {}
@@ -254,6 +259,13 @@ def compute(rows):
     if loads:
         k["load.min"] = ("%.1f" % min(loads), min(loads))
         k["load.max"] = ("%.1f" % max(loads), max(loads))
+    seen = list(dict.fromkeys(r["profile"] for r in rows if r["part"] == "time" and r.get("profile")))
+    if seen:
+        k["load.profile"] = (", ".join(seen), ", ".join(seen))
+    counted = [r for r in rows if r.get("part") == "build" and last["build", r["program"], r["side"], r["kind"]] is r]
+    seen = list(dict.fromkeys(r["profile"] for r in counted if r.get("profile")))
+    if seen:
+        k["build.profile"] = (", ".join(seen), ", ".join(seen))
     if rows:
         k["date.first"] = (rows[0]["at"], rows[0]["at"])
         k["date.last"] = (rows[-1]["at"], rows[-1]["at"])
@@ -391,6 +403,8 @@ def tables(k, sizes, phase_sizes, earlier):
                  ("the tail's reader on CPU", "machine.reader"),
                  ("load average during the rounds, lowest", "load.min"),
                  ("load average during the rounds, highest", "load.max"),
+                 ("power profile during the rounds", "load.profile"),
+                 ("power profile during the builds", "build.profile"),
                  ("first row (UTC)", "date.first"), ("last row (UTC)", "date.last"),
                  ("launcher's floor: wall, us", "floor.wall"), ("launcher's floor: peak, kB", "floor.peak"),
                  ("launcher's floor: instructions", "floor.instructions")]
@@ -415,6 +429,9 @@ def tables(k, sizes, phase_sizes, earlier):
         "ratio-full": ratio_full,
         "memory-small": lambda: grid(SET + ["hello"], small_sides, lambda p, s: cell("peak.%s.%s.small" % (p, s))),
         "memory-full": lambda: grid(SET, SYS, lambda p, s: cell("peak.%s.%s.%s" % (p, s, full_of(p)))),
+        "held": lambda: markdown(["side", "its own memory", "pages of its file"],
+                                 [[NAMES[s], cell("held-own." + s), cell("held-file." + s)]
+                                  for s in SYS + CG if "held-own." + s in k]),
         "startup": startup,
         "size": lambda: grid(SIXTEEN, small_sides, lambda p, s: cell("size.%s.%s" % (p, s))),
         "build": build,

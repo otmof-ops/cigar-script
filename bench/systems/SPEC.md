@@ -81,11 +81,9 @@ Each program has two sizes, in `run.py`'s `SIZES`; `--sizes FILE` puts others in
 
 - **`small` is the size every side runs,** so every ratio with a CigarScript side is on one size. It is chosen so that the slower of the two CigarScript sides takes one to five seconds on a quiet machine, and the C program is still millions of instructions.
 - **`full` is for the four systems languages** and their `-native` twins: about a second of C. A CigarScript side is not run at `full`.
-- **Where one size does for both** (`spectral-norm`, `fannkuch-redux`, `mandelbrot`, `fasta`, `pidigits`, `sort`) the two are equal, and "at the full size" then means that size.
-- **Three sizes are not where the rule puts them,** and each says something about cig's runtime that the paper names:
-  - `hashmap` stays at 20,000 keys, under a second: a removal from cig's map costs time in the size of the map (the `phases` part), so the program's time grows with the square of its size.
-  - `k-nucleotide` stays at a sequence of 200,000 letters (`fasta 40000`): a slice of a text reads the whole text first, so counting every window of a long text grows faster than the text.
-  - `sort` is ten million numbers, the size the issue names, on every side; CigarScript takes under a second of it.
+- **Where one size does for both** (`spectral-norm`, `fannkuch-redux`, `mandelbrot`, `fasta`, `k-nucleotide`, `pidigits`, `hashmap`, `sort`) the two are equal, and "at the full size" then means that size.
+- **One size is not where the rule puts it:** `sort` is ten million numbers, the size the issue names, on every side; CigarScript takes under a second of it.
+- **The sizes are looked at again when the toolchain changes what a program costs.** The first run held `hashmap` at 20,000 keys and `k-nucleotide` at a sequence of 100,000 letters, because a removal from cig's map cost time in the size of the map and a slice of a text read the whole text; both are fixed in cig (the paper's "What changed since the first run"), and both programs are at the rule's size now.
 
 At `small` a systems-language program can end within a few milliseconds, near what it costs to start any process (the `floor` rows). A ratio of wall times is then pulled toward 1; the ratio of instruction counts has no such floor. The paper prints both and takes its means from the instructions.
 
@@ -104,6 +102,7 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | run time | `time` | wall time from just before `fork` until the child is reaped (monotonic clock); user and system time from `wait4`. In each round every pair runs once, in an order drawn from a seeded generator, so drift falls on every pair alike |
 | instructions, cycles | `count` | `sudo -n taskset -c 2 perf stat -e cpu_core/instructions/u,cpu_core/cycles/u`, user mode only; `launch -x` drops back to the user and becomes the program, so there is one process in the count. The floor (the launcher's own instructions) is subtracted (B4) |
 | peak memory | `time` | `ru_maxrss` from `wait4`. A child's peak carries its parent's memory at the fork; the parent here is `launch`, whose share is the `floor` reading |
+| what a start holds | `held` | `hello`, once a side, stopped at its exit (`launch -m`, ptrace) and read in `/proc/PID/status`: `RssAnon`, the program's own memory, and `RssFile`, the pages of files it has mapped, which are its own file's |
 | start-up | `startup`, `calls` | `hello`, 200 runs a side, wall time as above; and the system calls of one run of it, by `strace -f -c` (the total, the failed ones, the `open` and `openat` calls) |
 | what a program does once | `costs` | the instructions of the smaller of the two runs of a loop turn (B6), less its turns: the start of a program that does something, and whatever it does before and after its loop |
 | native code | `build` | what `cigcompile build --json` says of a CigarScript program: whether the top level has native code, how many functions have any (`compiled` of `compiled + left`), how many have an *entry*, and how many of the bodies were compiled with the types the file declares (`guessed`). For a program that comes out with no native code (stage `b`) the kit builds it once more with `--stage c`, untimed, and keeps the note cigcompile gives. cigcompile makes native code of two kinds (its `docs/commands.md`): a **body** is the machine code of a function's loops, run on the frame the VM made, with the interpreter doing whatever in the loop has no machine code; an **entry** is a whole function whose every value is an int, a float, a bool or null. The reasons it prints (`it is called with a list`) are why a function has no entry |
@@ -124,9 +123,9 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | part | key | members used |
 |---|---|---|
 | `conditions` | none | `cpu`, `cores`, `kernel`, `governor`, `no_turbo`, `load_average`, `temp_c`, `pinned_cpu`, `reader_cpu`, `versions`, `sha256`, `flags`, `sizes`, `parts` |
-| `build` | (`program`, `side`, `kind`) | `status`, `wall_ns`, `bytes`, `stripped_bytes`, `sha256`, `stage`, `backend`, `native_compiled`, `native_left`, `native_top`, `native_entries`, `native_guessed`, `native_note`, `runtime_bytes`, `target`, `needs` |
+| `build` | (`program`, `side`, `kind`) | `status`, `wall_ns`, `bytes`, `stripped_bytes`, `sha256`, `stage`, `backend`, `native_compiled`, `native_left`, `native_top`, `native_entries`, `native_guessed`, `native_note`, `runtime_bytes`, `target`, `needs`; and `profile`, the machine's power profile when the build began, where Linux has one (`/sys/firmware/acpi/platform_profile`) |
 | `check` | (`program`, `side`, `size`) | `status` |
-| `time` | (`program`, `side`, `size`), many | `status`, `wall_ns`, `user_us`, `sys_us`, `peak_kb`, `load` |
+| `time` | (`program`, `side`, `size`), many | `status`, `wall_ns`, `user_us`, `sys_us`, `peak_kb`, `load`; and `profile`, the same when the round began |
 | `count` | (`program`, `side`, `size`), many | `status`, `instructions`, `cycles` |
 | `floor`, `floor-count` | none, many | `wall_ns`, `peak_kb`; `instructions`, `cycles` |
 | `startup` | `side`, many | `status`, `wall_ns`, `peak_kb` |
@@ -134,9 +133,10 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | `simd` | (`program`, `side`) | `packed`, `wide` |
 | `costs` | (`program`, `side`, `budget`) | `status`, `turns`, `turns_small`, `instructions_small`, `instructions_large`, `cycles_small`, `cycles_large` |
 | `calls` | `side` | `status`, `calls`, `failed`, `opens` |
+| `held` | `side` | `status`, `anon_kb`, `file_kb` |
 | `phases` | (`side`, `n`) | `status`, `instructions_1`, `instructions_2`, `instructions_3` |
 
-For `build`, `check`, `tail`, `simd`, `costs`, `phases` and `calls` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
+For `build`, `check`, `tail`, `simd`, `costs`, `phases`, `calls` and `held` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
 
 ### B2. Programs, sides, sizes and valid pairs
 
@@ -214,11 +214,13 @@ Per side S: `build-total.S`, the sum of `build.clean.P.S` over the compute set, 
 
 **A loop turn,** for each (P, S, budget) whose last `costs` row is `ok`: the key's last part is `S` when `budget` is null, else `S.budget` (`cigar.off`, `cigar.on`): `turn.P.S` = `(instructions_large - instructions_small) / turns` (turn), `turn-cycles.P.S` the same with cycles (turn), `turn-count.P` = `turns` of the last such row of P (count), and, when the row has `turns_small`, `once.P.S` = `(instructions_small - floor_instructions - turn.P.S * turns_small) / 1e6` (M): what the program does once.
 
+**What `hello` holds,** for each side S whose last `held` row is `ok`: `held-own.S` (`anon_kb`, MB) and `held-file.S` (`file_kb`, MB).
+
 **System calls,** for each side S whose last `calls` row is `ok`: `calls.S` (`calls`), `calls-failed.S` (`failed`), `calls-opens.S` (`opens`): counts.
 
 **`hashmap`, phase by phase,** for each (S, n) whose last `phases` row is `ok`. The row holds the instruction counts of `probes/hashmap-phases.cigar` stopped after its inserts (`instructions_1`), after its lookups (`_2`) and after its removals (`_3`), with n keys: `phase.insert.S.n` = `(instructions_1 - floor_instructions) / n` (it carries the program's start, spread over n inserts), `phase.lookup.S.n` = `(instructions_2 - instructions_1) / (2 * n)`, `phase.removal.S.n` = `(instructions_3 - instructions_2) / ((n + 1) // 2)`; each `"%.0f"`.
 
-**Conditions,** from the **last** `conditions` row unless said: `machine.cpu`, `machine.cores`, `machine.kernel`, `machine.governor`, `machine.pinned`, `machine.reader` (strings and counts, as written; a null is `unknown`); `version.T` for each T in its `versions` (the string, `unknown` for null); `sha256.T` for each T in its `sha256`; `flags.S` for each side; `size.small.P` and `size.full.P` for each program of `sizes` (`str` of the number; `none` for null). `load.min` and `load.max`: the smallest and largest `load` over the `time` rows (`"%.1f"`), when there is one. `date.first` and `date.last`: the `at` of the first and of the last row of the file.
+**Conditions,** from the **last** `conditions` row unless said: `machine.cpu`, `machine.cores`, `machine.kernel`, `machine.governor`, `machine.pinned`, `machine.reader` (strings and counts, as written; a null is `unknown`); `version.T` for each T in its `versions` (the string, `unknown` for null); `sha256.T` for each T in its `sha256`; `flags.S` for each side; `size.small.P` and `size.full.P` for each program of `sizes` (`str` of the number; `none` for null). `load.min` and `load.max`: the smallest and largest `load` over the `time` rows (`"%.1f"`), when there is one. `load.profile`: the `profile`s of the `time` rows, each once, in the order they come in the file, joined by `, `, when a row has one. `build.profile`: the same of the `build` rows that count (the last row of each key). `date.first` and `date.last`: the `at` of the first and of the last row of the file.
 
 ### B5. Packed arithmetic
 
@@ -258,6 +260,7 @@ A table is Markdown: a header line, an alignment line (`---` for a text column, 
 | `instructions-full` | as `wall-full` | the compute set | `instructions.P.S.full` |
 | `memory-small` | as `wall-small` | the compute set, then `hello` | `peak.P.S.small` |
 | `memory-full` | `program`, then the labels of `SYSTEMS` | the compute set | `peak.P.S.full` |
+| `held` | `side`, `its own memory`, `pages of its file` | `SYSTEMS`, `CIG` that have `held-own.S` | `held-own.S`, `held-file.S` |
 | `startup` | `side`, `median, us`, `p10–p90, us`, `instructions, M`, `system calls`, `peak, MB`, `runs` | `SYSTEMS`, `CIG`, `NATIVE` that have `startup.S` | `startup.S`, p10–p90 joined by `–`, `instructions.hello.S.small`, `calls.S`, `startup-peak.S`, `startup-runs.S` |
 | `once` | `program`, `C`, `Rust`, `CigarScript, types off`, `CigarScript` | `nbody`, `spectral-norm`, `mandelbrot` | `once.P.c`, `once.P.rust`, `once.P.cig-untyped.off`, `once.P.cigar.off` |
 | `payload` | `program`, then the labels of `CIG` | the compute set, `hello`, `tail` | `payload.P.S` |
@@ -275,7 +278,7 @@ A table is Markdown: a header line, an alignment line (`---` for a text column, 
 | `library` | `program`, `own code, ms`, `library, ms`, `C, ms`, `own code, M instructions`, `library, M instructions`, `C, M instructions` | `json`, `regex-redux` | `wall.P.cigar.small`, `wall.P-lib.cigar.small`, `wall.P.c.small`, then the three `instructions` keys the same way |
 | `conditions` | (empty), `value`. **All text.** | see below | see below |
 
-**`conditions`, its rows:** `processor` (`machine.cpu`); `logical cores` (`machine.cores`); `kernel` (`machine.kernel`); `CPU governor` (`machine.governor`); `measured programs pinned to CPU` (`machine.pinned`); `the tail's reader on CPU` (`machine.reader`); `load average during the rounds, lowest` (`load.min`); `load average during the rounds, highest` (`load.max`); `first row (UTC)` (`date.first`); `last row (UTC)` (`date.last`); `launcher's floor: wall, us` (`floor.wall`); `launcher's floor: peak, kB` (`floor.peak`); `launcher's floor: instructions` (`floor.instructions`); then a row for each T in `gcc`, `g++`, `rustc`, `zig`, `cig`, `cigar`, `cigcompile`, `perf` (label T, `version.T`); then for each T in `cig`, `cigar`, `cigcompile` a row `` sha256 of `T` `` with `sha256.T` in backticks; then for each side in `SYSTEMS`, `CIG`, `NATIVE` a row `` flags of `S` `` with `flags.S` in backticks. A row whose key does not exist is left out.
+**`conditions`, its rows:** `processor` (`machine.cpu`); `logical cores` (`machine.cores`); `kernel` (`machine.kernel`); `CPU governor` (`machine.governor`); `measured programs pinned to CPU` (`machine.pinned`); `the tail's reader on CPU` (`machine.reader`); `load average during the rounds, lowest` (`load.min`); `load average during the rounds, highest` (`load.max`); `power profile during the rounds` (`load.profile`); `power profile during the builds` (`build.profile`); `first row (UTC)` (`date.first`); `last row (UTC)` (`date.last`); `launcher's floor: wall, us` (`floor.wall`); `launcher's floor: peak, kB` (`floor.peak`); `launcher's floor: instructions` (`floor.instructions`); then a row for each T in `gcc`, `g++`, `rustc`, `zig`, `cig`, `cigar`, `cigcompile`, `perf` (label T, `version.T`); then for each T in `cig`, `cigar`, `cigcompile` a row `` sha256 of `T` `` with `sha256.T` in backticks; then for each side in `SYSTEMS`, `CIG`, `NATIVE` a row `` flags of `S` `` with `flags.S` in backticks. A row whose key does not exist is left out.
 
 ### B8. Rendering a template
 
