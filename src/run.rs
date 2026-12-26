@@ -22,7 +22,7 @@ use std::process::Command;
 
 use cigscript::cli::Ctx;
 use cigscript::diagnostics::usage;
-use cigscript::program::Build;
+use cigscript::program::{Build, Encoding, Section, Stage};
 
 use crate::check::{check_file_source, Kind as FileKind};
 use crate::cli::exit;
@@ -125,7 +125,7 @@ pub fn run_file(ctx: &Ctx, path: &Path, f: &RunFlags) -> i32 {
             .sections
             .push(cigscript::written::section_of(places));
     }
-    let exe = match built(&program) {
+    let exe = match built(&mut program) {
         Ok(p) => p,
         Err(e) => {
             let d = usage(format!("cannot build the program to run {name}: {e}"))
@@ -189,9 +189,33 @@ pub fn cache_dir() -> PathBuf {
     base.join("cigar").join("run")
 }
 
+/// The script's bytecode beside it, as `cigcompile build --stage b` puts it
+/// there: the program then runs on cig's VM, where `cig run` runs a script,
+/// and not on the tree-walker. A script the lowering does not take stays as
+/// it is, and the program runs from its text.
+fn with_bytecode(program: &mut Build) {
+    let Ok(script) = cigscript::syntax::parse(&program.source) else {
+        return;
+    };
+    let Ok(bytes) = cigscript::lower::module_bytes(&script, &program.file) else {
+        return;
+    };
+    program.stage = Stage::B;
+    program.sections.insert(
+        0,
+        Section {
+            id: "bytecode".to_string(),
+            version: cigscript::cig_bytecode::FORMAT_VERSION,
+            encoding: Encoding::Stored,
+            required: true,
+            bytes,
+        },
+    );
+}
+
 /// The program's executable: cigar with the script appended, built once
 /// per script and cigar.
-fn built(program: &Build) -> io::Result<PathBuf> {
+fn built(program: &mut Build) -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
     let meta = fs::metadata(&me)?;
     let stamp = meta
@@ -234,6 +258,7 @@ fn built(program: &Build) -> io::Result<PathBuf> {
         }
         return Ok(path);
     }
+    with_bytecode(program);
     let runtime = fs::read(&me)?;
     let bytes = cigscript::program::append2(&runtime, program).map_err(io::Error::other)?;
     let tmp = dir.join(format!(".{}-{key}.{}", program.name, std::process::id()));

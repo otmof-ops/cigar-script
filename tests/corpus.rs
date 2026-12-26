@@ -89,6 +89,16 @@ fn every_program_runs_and_prints_what_it_should() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Each ran on cig's VM: the program that was built for it carries its
+    // bytecode. The cache keeps the newest of them.
+    let kept = std::fs::read_dir(state.path().join("cache/cigar/run")).unwrap();
+    let kept: Vec<PathBuf> = kept.flatten().map(|e| e.path()).collect();
+    assert!(!kept.is_empty(), "no program was built");
+    for path in kept {
+        let mut file = std::fs::File::open(&path).unwrap();
+        let program = cigscript::program::read(&mut file).unwrap().unwrap();
+        assert!(program.stage().on_the_vm(), "{}", path.display());
+    }
 }
 
 #[test]

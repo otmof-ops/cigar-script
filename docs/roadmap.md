@@ -54,7 +54,11 @@ issue behind each step. It changes as the work does.
 with this repository's checker, at the strength the file declares or
 `--strength` names, and compiles the CigScript the file lowers to: the same
 text `cigar run` runs, on the way every `.cig` script takes, to bytecode and
-to machine code. `cigar` itself still checks and runs; it does not compile.
+to machine code. `cigar` itself still checks and runs. The program it builds
+to run has the bytecode and runs on cig's VM. It has no machine code: a `.cig`
+script gets that from its own runs under `cig run`, and a `.cigar` file from
+`cigcompile build`. A `cigar run` that warms its file as `cig run` warms a
+script comes later.
 
 **What is held.** CigCompile's suite runs every program of
 `tests/corpus/run`, `tests/corpus/runtime`, `tests/fixtures` and

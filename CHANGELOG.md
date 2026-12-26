@@ -8,6 +8,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cigar run` runs on cig's VM.** The program it builds carries the script's
+  bytecode beside the text, as `cigcompile build --stage b` makes one, and no
+  longer the text alone, which cig ran on its tree-walker. In instructions, one
+  kind of build, the program without its check: `Queens` of Are We Fast Yet
+  takes a quarter, `NBody` a third, `Json` half. A script cig's lowering does not
+  take runs from its text as before. `docs/roadmap.md` has what comes next: a
+  run's own machine code.
 - **An expression inside `${...}` is an expression like any other (#38).** cig
   counted its place from its own start, so what the checker found there landed
   nowhere in the file, and much was left out for it. With a cig that gives the
