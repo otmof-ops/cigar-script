@@ -217,7 +217,7 @@ fn proc(name: &str) -> Option<Sig> {
 
 fn time(name: &str) -> Option<Sig> {
     Some(match name {
-        "now_ms" => sig(vec![], 0, Ty::Int),
+        "now_ms" | "mono_ns" => sig(vec![], 0, Ty::Int),
         "now_iso" | "stamp" => sig(vec![], 0, Ty::Text),
         "sleep_ms" => sig(vec![Ty::Int], 0, Ty::Null),
         "format_ms" => sig(vec![Ty::Int, Ty::Text], 1, Ty::Text),
@@ -507,6 +507,7 @@ mod tests {
             "time",
             &[
                 ("now_ms", false),
+                ("mono_ns", false),
                 ("now_iso", false),
                 ("stamp", false),
                 ("sleep_ms", false),
@@ -668,7 +669,7 @@ mod tests {
             assert!(function(None, g).is_some(), "missing global {g}");
             n += 1;
         }
-        assert_eq!(n, 17 + 10 + 4 + 7 + 11 + 5 + 3 + 4 + 8 + 9 + 5 + 4 + 4 + 15);
+        assert_eq!(n, 17 + 10 + 4 + 7 + 11 + 6 + 3 + 4 + 8 + 9 + 5 + 4 + 4 + 15);
     }
 
     #[test]

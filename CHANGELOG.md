@@ -8,6 +8,9 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`time.mono_ns()`** (otmof-ops/cig-script#409): nanoseconds, an `Int`, on a
+  clock that only goes forward, for how long something takes. The pin moves to
+  the cig that has it.
 - **What a module declares is usable in the program that uses it (#68, #69,
   #70).**
   - **An `impl` is the whole program's (#68).** A bounded function in a
