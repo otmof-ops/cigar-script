@@ -6,6 +6,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Issue: otmof-ops/cig-compile#34 ("Declared types"), otmof-ops/cig-script#339 (step C3); rests on otmof-ops/cigar-script#22
+- Taken further by [0004](0004-generic-code-is-proven-too.md): generic code, calls into another file (4), writes into a list of `Any` (6), and values that have no end (8)
 
 ## Context
 

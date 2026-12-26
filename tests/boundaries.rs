@@ -25,7 +25,7 @@ use cigscript::interp::Interp;
 use wait_timeout::ChildExt;
 
 mod common;
-use common::well_typed;
+use common::{slipped, well_typed};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -295,6 +295,10 @@ fn audit_all(files: &[PathBuf]) -> (usize, usize, Vec<String>) {
     let wrong = results.into_iter().filter_map(|r| r.wrong).collect();
     (lowered, left_out, wrong)
 }
+
+/// Statements after which a program keeps every check: a list of numbers gets
+/// one more by a name that doesn't say what it holds.
+const KEEPS: &str = "roll typed: List<Int> = [1]\nroll same: Any = typed\nsame.push(1)\n";
 
 /// The lowered text of a program, as `cigar run` runs it.
 fn lowered(src: &str) -> String {
@@ -622,11 +626,15 @@ fn a_record_written_out_is_a_map_written_out() {
         own.contains("snuff           {__record: \"P\",  x: i * 0.5, y: 2.0 }"),
         "{own}"
     );
-    // Another order is evaluated as written and put in the record's order
-    // by the constructor, as before.
+    // Another order is evaluated as written, and put in the record's order
+    // with no field tested again.
     assert!(
-        own.contains("stick b = _cg_new_P( { y: 2.0, x: 0.5 })"),
+        own.contains("stick b = _cg_put_P( { y: 2.0, x: 0.5 })"),
         "{own}"
+    );
+    assert!(
+        text.contains("pull _cg_put_P(f) { snuff {__record: \"P\", x: f.x, y: f.y} }"),
+        "{text}"
     );
     // What prints and compares is the same either way.
     let (code, out, err) = run(src);
@@ -637,10 +645,9 @@ fn a_record_written_out_is_a_map_written_out() {
     );
     // A program that keeps every check keeps the constructor, which checks
     // each field.
-    let text = lowered(
-        "strength medium\nrecord P { x: Float }\nroll xs: List<Any> = []\nxs.push(1)\n\
-         stick p = P { x: 1.5 }\nexhale p, xs\n",
-    );
+    let text = lowered(&format!(
+        "strength medium\nrecord P {{ x: Float }}\n{KEEPS}stick p = P {{ x: 1.5 }}\nexhale p\n"
+    ));
     assert!(own_of(&text).contains("_cg_new_P("), "{}", own_of(&text));
 }
 
@@ -669,7 +676,7 @@ fn a_check_that_stays_looks_inside_a_record() {
     // A program that keeps every check believes nothing a check let
     // through: the record is tested by its name, and the next check finds
     // the text.
-    let kept = format!("{src}roll xs: List<Any> = []\nxs.push(1)\n");
+    let kept = format!("{src}{KEEPS}");
     let text = lowered(&kept);
     assert!(
         text.contains("if k == \"record\" { snuff _cg_named_record(v, d.name, d.get(\"args\")) }"),
@@ -683,12 +690,15 @@ fn a_check_that_stays_looks_inside_a_record() {
     );
     // The constructor reads the fields it was given by their keys: fields
     // called `has` and `set` that hold functions are fields like any other.
-    let (code, out, err) = run("strength medium\n\
-         record R { set: (Int) -> Int, has: (Int) -> Int, n: Int }\n\
-         roll xs: List<Any> = []\nxs.push(1)\n\
-         stick r = R { n: 1, has: pack(v: Int) => v + 2, set: pack(v: Int) => v + 1 }\n\
-         exhale r.n, r.set(1), r.has(1)\n");
-    assert_eq!((code, out.as_str()), (0, "1 2 3\n"), "{err}");
+    for keeps in ["", KEEPS] {
+        let (code, out, err) = run(&format!(
+            "strength medium\n\
+             record R {{ set: (Int) -> Int, has: (Int) -> Int, n: Int }}\n{keeps}\
+             stick r = R {{ n: 1, has: pack(v: Int) => v + 2, set: pack(v: Int) => v + 1 }}\n\
+             exhale r.n, r.set(1), r.has(1)\n"
+        ));
+        assert_eq!((code, out.as_str()), (0, "1 2 3\n"), "{err}");
+    }
 }
 
 #[test]
@@ -755,7 +765,7 @@ fn a_function_that_writes_no_result_has_a_proven_one() {
     let (code, out, err) = run(src);
     assert_eq!((code, out.as_str()), (0, "true true\n"), "{err}");
     // A program that keeps every check keeps these where they were.
-    let kept = lowered(&format!("{src}roll xs: List<Any> = []\nxs.push(1)\n"));
+    let kept = lowered(&format!("{src}{KEEPS}"));
     let own = own_of(&kept);
     assert!(
         own.contains("\"Node.left\"") && own.contains("\"again\""),
@@ -861,8 +871,8 @@ fn a_method_on_a_proven_receiver_is_one_call_with_no_guards() {
     assert_eq!((code, out.as_str()), (0, "60.0 3.0\n"), "{err}");
     // A program that keeps every check keeps the guards where they were.
     let kept = lowered(&format!(
-        "strength medium\n{SHAPE}roll xs: List<Any> = []\nxs.push(1)\n\
-         stick p = Pt {{ x: 1.0, y: 2.0 }}\nexhale p.scaled(2.0).dot(p), xs\n"
+        "strength medium\n{SHAPE}{KEEPS}\
+         stick p = Pt {{ x: 1.0, y: 2.0 }}\nexhale p.scaled(2.0).dot(p)\n"
     ));
     let own = own_of(&kept);
     assert!(!own.contains("__cg_door_"), "{own}");
@@ -942,7 +952,8 @@ fn a_function_named_as_a_value_is_its_door() {
          pull inc(n: Int) -> Int { snuff n + 1 }\n\
          stick f: Any = inc\n\
          stick g = [inc]\n\
-         exhale inc(1), f(2), g[0](3), [1, 2].map(inc)\n",
+         stick xs: Any = [1]\n\
+         exhale inc(1), f(2), g[0](3), xs.map(inc), [1, 2].map(inc)\n",
     );
     let own = own(&text);
     // The function itself has no guard; the door has it, on the same line.
@@ -955,7 +966,30 @@ fn a_function_named_as_a_value_is_its_door() {
     );
     // Each value names the door; the direct call names the function.
     assert!(own.contains("stick f      = __cg_door_inc"), "{own}");
-    assert!(own.contains("[__cg_door_inc]") && own.contains(".map(__cg_door_inc)"));
+    assert!(own.contains("[__cg_door_inc]") && own.contains("xs.map(__cg_door_inc)"));
+    // What calls it with proven numbers and nothing else needs no door.
+    assert!(own.contains("[1, 2].map(inc)"), "{own}");
+    // Unless it takes less than it is called with.
+    let (code, out, err) = run("strength full\n\
+         pull small(x: u8) -> Int { snuff x + 1 }\n\
+         pull twice(n: Int, f: (Int) -> Int) -> Int { snuff f(n) + f(n) }\n\
+         exhale twice(3, small), [4].map(small)\n\
+         exhale twice(300, small)\n");
+    assert_eq!((code == 0, out.as_str()), (false, "8 [5]\n"), "{err}");
+    assert!(err.contains("E1510 small: x is 300, outside u8"), "{err}");
+    // The same where it is handed on by a function that says no more than that
+    // it takes less.
+    for on in ["once(n, f)", "[n].map(f)[0]"] {
+        let (code, out, err) = run(&format!(
+            "strength full\n\
+             pull once(n: Int, f: (Int) -> Int) -> Int {{ snuff f(n) }}\n\
+             pull on(n: Int, f: (u8) -> Int) -> Int {{ snuff {on} }}\n\
+             exhale on(3, pack(x: u8) {{ stick y: u8 = x; snuff y }})\n\
+             exhale on(300, pack(x: u8) {{ stick y: u8 = x; snuff y }})\n"
+        ));
+        assert_eq!((code == 0, out.as_str()), (false, "3\n"), "{on}: {err}");
+        assert!(err.contains("E1510 y is 300, outside u8"), "{on}: {err}");
+    }
     assert!(own.contains("exhale inc(1), f(2)"), "{own}");
 }
 
@@ -1166,13 +1200,353 @@ fn with_module(module: &str, main: &str) -> (String, (i32, String, String)) {
     )
 }
 
+/// Functions with type parameters, for the programs below.
+const GENERIC: &str = "strength medium
+record Bag<T> { items: List<T>, n: Int }
+pull bag<T>() -> Bag<T> { snuff Bag { items: [], n: 0 } }
+pull put<T>(b: Bag<T>, x: T) { b.items.push(x); b.n += 1 }
+pull each<T>(b: Bag<T>, f: (T) -> Null) { for x in b.items { f(x) } }
+pull mapped<T, U>(b: Bag<T>, f: (T) -> U) -> Bag<U> {
+  roll out: Bag<U> = bag()
+  each(b, pack(x: T) { put(out, f(x)) })
+  snuff out
+}
+pull both<A, B, C>(a: A, f: (A) -> B, g: (B) -> C) -> C { snuff g(f(a)) }
+pull once(f: (Int) -> Int) -> Int { stick n: Int = f(1); snuff n }
+pull total(b: Bag<Int>) -> Int { roll t: Int = 0; for x in b.items { t += x }; snuff t }
+pull double(n: Int) -> Int { snuff n * 2 }
+";
+
+/// Programs that keep to what the checker follows: what they print, and that
+/// no check is left in what the file itself says.
 #[test]
-fn a_modules_function_is_reached_through_its_door() {
+fn what_generic_code_does_with_proven_values_is_proven() {
+    for (what, src, printed) in [
+        (
+            "a type parameter's value goes into a list of it, and comes out",
+            "roll b: Bag<Int> = bag()\nput(b, 1)\nput(b, 2)\nexhale total(b)\n",
+            "3\n",
+        ),
+        (
+            "what a function gives that was handed over",
+            "stick b: Bag<Int> = Bag { items: [1, 2], n: 2 }\n\
+             exhale total(mapped(b, pack(x: Int) => x * 2))\n\
+             exhale total(mapped(b, pack(x: Int) { if x > 1 { snuff x }; snuff 0 }))\n\
+             exhale total(mapped(b, double)), once(double)\n",
+            "6\n2\n6 2\n",
+        ),
+        (
+            "one function's result is what the next one takes",
+            "exhale both(3, pack(x: Int) => \"n${x}\", pack(t: Text) => t.len())\n\
+             exhale both(3, double, double)\n",
+            "2\n12\n",
+        ),
+        (
+            "a function handed on",
+            "pull again(f: (Int) -> Int, n: Int) -> Int { if n == 0 { snuff once(f) }; snuff again(f, n - 1) }\n\
+             exhale again(double, 3)\n",
+            "2\n",
+        ),
+        (
+            "a tree walked by a function that calls itself",
+            "record Tree<T> { value: T, kids: List<Tree<T>> }\n\
+             pull walk<T, R>(t: Tree<T>, start: R, f: (R, T) -> R) -> R {\n  \
+             roll acc: R = f(start, t.value)\n  for k in t.kids { acc = walk(k, acc, f) }\n  snuff acc\n}\n\
+             pull grow(d: Int) -> Tree<Int> {\n  roll kids: List<Tree<Int>> = []\n  \
+             if d > 0 { for i in 0..2 { kids.push(grow(d - 1)) } }\n  snuff Tree { kids: kids, value: d }\n}\n\
+             exhale walk(grow(3), 0, pack(a: Int, v: Int) => a + v)\n",
+            "11\n",
+        ),
+        (
+            "a list nobody typed, which nobody else has",
+            "pull firsts(xs: List<Int>, n: Int) -> Int {\n  roll out = []\n  \
+             for x in xs { if out.len() == n { snuff out.len() }; out.push(x) }\n  snuff out.len()\n}\n\
+             pull tally(words: List<Text>) -> Int { roll seen = {}; for w in words { seen[w] = true }; snuff len(seen) }\n\
+             exhale firsts([1, 2, 3], 2), tally([\"a\", \"b\", \"a\"])\n",
+            "2 2\n",
+        ),
+        (
+            "a list nobody typed, written to by a function that doesn't outlive the call",
+            "pull twice(b: Bag<Int>) -> Int { roll out = []; each(b, pack(x: Int) { out.push(x * 2) }); snuff out.len() }\n\
+             exhale twice(Bag { items: [4, 5], n: 2 })\n",
+            "2\n",
+        ),
+        (
+            "what cig calls a function with: the items of a list",
+            "pull kept(xs: List<Int>) -> List<Int> {\n  roll out: List<Int> = []\n  \
+             xs.each(pack(x) { if x > 1 { out.push(x) } })\n  snuff out\n}\n\
+             pull doubled(xs: List<Int>) -> List<Int> { snuff xs.map(double) }\n\
+             stick ys: List<Int> = kept([1, 2, 3]).map(pack(x) => x + 1)\n\
+             exhale ys, doubled(ys), ys.filter(pack(x: Int) => x > 3), ys.sort_by(pack(x) => 0 - x)\n",
+            "[3, 4] [6, 8] [4] [4, 3]\n",
+        ),
+        (
+            "a line of records, each made around the one before, in another order",
+            "record Link { value: Int, next: Link?, tag: Text = \"t\" }\n\
+             pull line(n: Int) -> Link {\n  roll l: Link = Link { next: null, value: 0 }\n  \
+             for i in 1..n { l = Link { next: l, value: i } }\n  snuff l\n}\n\
+             exhale line(5000).value, line(2).tag\n",
+            "4999 t\n",
+        ),
+        (
+            "a ring",
+            "record Link { value: Int, next: Link? }\n\
+             pull worth(l: Link) -> Int { stick n: Link = l.next ?? l; snuff n.value }\n\
+             roll l: Link = Link { value: 7, next: null }\nl.next = l\nexhale worth(l)\n",
+            "7\n",
+        ),
+    ] {
+        let src = format!("{GENERIC}{src}");
+        let text = lowered(&src);
+        let own = own(&text);
+        let doors = own.matches("pull __cg_door_").count();
+        assert_eq!(doors, 0, "{what}: a door is left:\n{own}");
+        assert!(!own.contains("_cg_why"), "{what}: a check is left:\n{own}");
+        let a = audit_here(&src, what);
+        assert_eq!(a.wrong, None, "{what}");
+        assert!(a.left_out > 0, "{what}");
+        assert_eq!(a.ended, Some((0, String::new())), "{what}");
+        assert_eq!(a.printed.as_deref(), Some(printed), "{what}");
+    }
+}
+
+/// Programs that try to get a text past a type that says number, each by a way
+/// the checker has to follow or not to believe: how each ends, with its proven
+/// checks left out and with all of them kept.
+#[test]
+fn no_way_around_a_type_is_believed() {
+    let any = "roll any: Any = \"text\"\n";
+    for (what, src, says) in [
+        (
+            "what a function gives that was handed over",
+            "stick b: Bag<Int> = mapped(Bag { items: [1], n: 1 }, pack(x: Int) => any)\nexhale total(b)\n",
+            "b should be Bag<Int> and is Bag: b.items[0] is Text",
+        ),
+        (
+            "the same out of a block, one way of two",
+            "stick b: Bag<Int> = mapped(Bag { items: [1], n: 1 }, pack(x: Int) { if x > 3 { snuff 1 }; snuff any })\n\
+             exhale total(b)\n",
+            "b should be Bag<Int> and is Bag: b.items[0] is Text",
+        ),
+        (
+            "a function that can come to its end without giving anything",
+            "exhale once(double)\nexhale once(pack(x: Int) { if x > 3 { snuff 1 } })\n",
+            "n should be Int and is null",
+        ),
+        (
+            "a value of a type parameter that came from somewhere else",
+            "pull other<T>(x: T, alt: Any) -> T { if alt != null { snuff alt }; snuff x }\n\
+             exhale other(1, null) + 1\nstick n: Int = other(1, any)\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "what a function gives, written into a list of the caller's",
+            "pull fill<U>(b: Bag<U>, f: () -> U) { b.items.push(f()); b.n += 1 }\n\
+             roll b: Bag<Int> = Bag { items: [1], n: 1 }\n\
+             roll h: Any = pack(x: Int) { fill(b, pack() => x) }\n\
+             h(any)\nstick n: Int = b.items[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "a function's result, used as what its type says",
+            "exhale once(double)\nexhale once(pack(x: Int) => any)\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "the same through two functions",
+            "pull again(f: (Int) -> Int, n: Int) -> Int { if n == 0 { snuff once(f) }; snuff again(f, n - 1) }\n\
+             exhale again(double, 2)\nexhale again(pack(x: Int) => any, 2)\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "another function in the parameter's place",
+            "roll other: Any = pack(x) => \"text\"\n\
+             pull swap(f: (Int) -> Int) -> Int { f = other; stick n: Int = f(1); snuff n }\n\
+             exhale once(double)\nexhale swap(double)\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "a function out of a field",
+            "record Holder { f: (Int) -> Int }\nroll f: Any = pack(x) => \"text\"\n\
+             stick h: Holder = Holder { f: f }\nexhale once(double)\nexhale once(h.f)\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "a call through a value",
+            "stick f: Any = once\nexhale once(double)\nexhale f(pack(x) => any)\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "what a function is called with that was handed over",
+            "pull tell(n: Int, f: (Int) -> Null) { f(n); if n > 5 { f(any) } }\n\
+             pull show(n: Int) { stick m: Int = n; exhale m + 1 }\n\
+             tell(1, show)\ntell(7, show)\n",
+            "show: n should be Int and is Text",
+        ),
+        (
+            "something else where a function belongs",
+            "stick f: (Int) -> Int = any\nexhale f(1)\n",
+            "f should be a function and is Text",
+        ),
+        (
+            "something else handed over as a function, through the door",
+            "stick f: Any = both\nexhale both(1, double, double)\nexhale f(1, double, any)\n",
+            "both: g should be a function and is Text",
+        ),
+        (
+            "what cig calls a function with, out of a list of anything",
+            "roll out: List<Int> = []\nstick xs: List<Any> = [1, any]\n\
+             xs.each(pack(x) { out.push(x) })\nstick n: Int = out[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "a list of what a function gives, by cig's own method",
+            "stick xs: List<Int> = [1].map(pack(x) => any)\nexhale xs[0] + 1\n",
+            "xs should be List<Int> and is List: xs[0] is Text",
+        ),
+        (
+            "a list nobody typed, given to a typed name and written to after that",
+            "roll out = []\nout.push(1)\nstick xs: List<Int> = out\nout.push(any)\nstick n: Int = xs[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "the same in the next turn of a loop",
+            "roll xs: List<Int> = []\nroll out = []\n\
+             for v in [1, any] { out.push(v); if out.len() == 1 { xs = out } }\nstick n: Int = xs[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "the same by a function that is kept",
+            "roll kept: Any = null\npull keep(f: (Int) -> Null) { kept = f }\n\
+             pull make() -> List<Int> { roll out = []; keep(pack(x) { out.push(any) }); snuff out }\n\
+             stick xs: List<Int> = make()\nkept(1)\nstick n: Int = xs[0]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "the same after the function has given it back",
+            "pull make() -> List<Int> { roll out = []; try { out.push(1); snuff out } finally { out.push(any) } }\n\
+             stick xs: List<Int> = make()\nstick n: Int = xs[1]\nexhale n\n",
+            "xs should be List<Int> and is List: xs[1] is Text",
+        ),
+        (
+            "the same in the arguments of the write",
+            "roll xs: List<Int> = []\npull remember(ys: List<Int>) -> Any { xs = ys; snuff any }\n\
+             roll out = []\nout.push(remember(out))\nstick n: Int = xs[0]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "the same through what the write gives back",
+            "roll out = []\nstick xs: List<Int> = out.push(1)\nout.push(any)\nstick n: Int = xs[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "many at once",
+            "roll xs: List<Int> = [1]\nroll more: Any = [\"text\"]\nxs.extend(more)\nstick n: Int = xs[1]\nexhale n\n",
+            "n should be Int and is Text",
+        ),
+        (
+            "something else in a list of lists that nobody else has",
+            "roll out: List<List<Any>> = []\nout.push(any)\nstick l: List<Any> = out[0]\nexhale l.len()\n",
+            "l should be List<Any> and is Text",
+        ),
+        (
+            "the same in the place of one of its lists",
+            "roll out: List<List<Any>> = [[]]\nout[0] = any\nstick l: List<Any> = out[0]\nexhale l.len()\n",
+            "l should be List<Any> and is Text",
+        ),
+        (
+            "a count in a map of texts",
+            "roll m: Map<Text> = {a: \"x\"}\nm.inc(\"b\")\nstick t: Text = m[\"b\"]\nexhale t\n",
+            "t should be Text and is Int",
+        ),
+    ] {
+        let src = format!("{GENERIC}{any}{src}");
+        let a = audit_here(&src, what);
+        assert_eq!(a.refused, None, "{what}");
+        assert_eq!(a.wrong, None, "{what}");
+        let (code, said) = a.ended.expect("it ends");
+        assert!(code != 0 && said.contains(says), "{what}: {code} {said}");
+        // And no wrong number was printed on the way.
+        let printed = a.printed.unwrap_or_default();
+        assert!(!printed.contains("text"), "{what}: {printed}");
+    }
+}
+
+/// What a file has proven of its functions is what the files that use it go by.
+#[test]
+fn what_another_file_has_proven_is_believed_and_no_more() {
+    let module = "strength medium
+pub record Bag<T> { items: List<T>, n: Int }
+pub record Link { value: Int, next: Link? }
+pub pull put<T>(b: Bag<T>, x: T) { b.items.push(x); b.n += 1 }
+pub pull each<T>(b: Bag<T>, f: (T) -> Null) { for x in b.items { f(x) } }
+pub pull other<T>(x: T, alt: Any) -> T { if alt != null { snuff alt }; snuff x }
+pub pull tell<T>(x: T, f: (T) -> Null) { roll any: Any = \"text\"; f(x); f(any) }
+pub pull worth(l: Link) -> Int { snuff l.value }
+pub pull fill<U>(b: Bag<U>, f: () -> U) { b.items.push(f()); b.n += 1 }
+";
+    let head = "strength medium\nuse tools.calc.{Bag, Link, put, each, other, tell, worth, fill}\n\
+                roll any: Any = \"text\"\npull show(n: Int) { stick m: Int = n; exhale m + 1 }\n\
+                roll ring: Link = Link { value: 7, next: null }\nring.next = ring\n";
+    for (what, main, printed, says) in [
+        (
+            "proven calls go past the doors",
+            "roll b: Bag<Int> = Bag { items: [1], n: 1 }\nput(b, 2)\neach(b, show)\nexhale worth(ring), b.n\n",
+            "2\n3\n7 2\n",
+            "",
+        ),
+        (
+            "a result that the other file doesn't prove",
+            "stick n: Int = other(1, any)\nexhale n\n",
+            "",
+            "n should be Int and is Text",
+        ),
+        (
+            "what a function gives the other file, which writes it into a list of this one's",
+            "roll b: Bag<Int> = Bag { items: [1], n: 1 }\nroll h: Any = pack(x: Int) { fill(b, pack() => x) }\n\
+             h(4)\nh(any)\nstick n: Int = b.items[2]\nexhale n\n",
+            "",
+            "n should be Int and is Text",
+        ),
+        (
+            "a function the other file calls with anything",
+            "tell(1, show)\n",
+            "2\n",
+            "show: n should be Int and is Text",
+        ),
+        (
+            "a ring that nobody has proven to be one",
+            "roll same: Any = ring\nexhale worth(same)\n",
+            "7\n",
+            "",
+        ),
+        (
+            "a function of the other file, as a value",
+            "roll f: Any = worth\nexhale f(ring)\nexhale f(any)\n",
+            "7\n",
+            "worth: l should be Link and is Text",
+        ),
+    ] {
+        let (text, (code, out, err)) = with_module(module, &format!("{head}{main}"));
+        assert_eq!(out, printed, "{what}: {err}");
+        assert!(if says.is_empty() { code == 0 } else { code != 0 && err.contains(says) }, "{what}: {err}");
+        if what.starts_with("proven") {
+            let own = own(&text);
+            for call in ["__cg_o_put(b, 2)", "__cg_o_each(b, show)", "__cg_o_worth(ring)"] {
+                assert!(own.contains(call), "{what}: no `{call}` in\n{own}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_modules_function_is_reached_through_its_door_or_past_it() {
     let module = "strength medium\n\
                   pub pull double(n: Int) -> Int { snuff helper(n) * 2 }\n\
                   pull helper(n: Int) -> Int { snuff n + 0 }\n";
     // A program that keeps to what the checker follows: inside the module
-    // nothing is checked, and what the module hands out is the door.
+    // nothing is checked. What the module hands out is the door, and a call
+    // that is proven goes to the function itself.
     let (text, (code, out, _)) = with_module(
         module,
         "strength medium\nuse tools.calc\nexhale calc.double(4)\n",
@@ -1182,7 +1556,15 @@ fn a_modules_function_is_reached_through_its_door() {
         .split("pull _cg_mod_tools_calc()")
         .nth(1)
         .expect("the module");
-    assert!(m.contains("snuff {double: __cg_door_double}"), "{m}");
+    assert!(
+        m.contains("snuff {doors: {double: __cg_door_double}, itself: {double: double}}"),
+        "{m}"
+    );
+    assert!(
+        own(&text).contains("exhale __cg_o_calc.double(4)"),
+        "{}",
+        own(&text)
+    );
     let helper = head(m, "helper");
     assert!(
         !helper.contains("type_of") && !helper.contains("_cg_fits"),
@@ -1409,6 +1791,95 @@ fn slice_here(seed: u64, count: u64) -> (usize, Vec<String>) {
         }
     }
     (left_out, wrong)
+}
+
+/// What came of random programs in which some values are not what their type
+/// says.
+#[derive(Default, Debug)]
+struct Slipped {
+    /// The ones the checker accepts, and of those the ones that leave checks
+    /// out, and that stop on a type all the same.
+    accepted: usize,
+    leave_out: usize,
+    leave_out_and_stop: usize,
+    /// Of the same programs in two files, the ones that leave checks out.
+    leave_out_in_two: usize,
+    wrong: Vec<String>,
+}
+
+fn slipped_run(seed: u64, count: u64) -> Slipped {
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get() as u64);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("tools")).unwrap();
+    std::fs::write(
+        dir.path().join("tools/lib.cigar"),
+        slipped::with_module(0).0,
+    )
+    .unwrap();
+    let next = AtomicU64::new(0);
+    let found = Mutex::new(Slipped::default());
+    let work = || loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        if at >= count || found.lock().unwrap().wrong.len() >= 5 {
+            break;
+        }
+        let one = seed.wrapping_add(at);
+        let src = slipped::program(one);
+        let a = audit_here(&src, &format!("seed {one}"));
+        // And with its library in another file: what the one prints and ends in,
+        // the two do.
+        let (_, main) = slipped::with_module(one);
+        let (file, shown) = (
+            dir.path().join("main.cigar"),
+            format!("seed {one}, in two files"),
+        );
+        let two = audit_with(&main, Some(&file), &shown, |text, _| run_here(text));
+        let same = (&a.printed, &a.ended) == (&two.printed, &two.ended)
+            && a.refused.is_some() == two.refused.is_some();
+        let apart = (!same && a.wrong.is_none() && two.wrong.is_none()).then(|| {
+            format!(
+                "{shown}: {:?} {:?} {:?}\n--- and in one:\n{:?} {:?} {:?}",
+                two.refused, two.printed, two.ended, a.refused, a.printed, a.ended
+            )
+        });
+        let mut found = found.lock().unwrap();
+        for w in [&a.wrong, &two.wrong, &apart].into_iter().flatten() {
+            found.wrong.push(format!("{w}\n{src}"));
+        }
+        found.accepted += usize::from(a.refused.is_none());
+        let stops = a
+            .ended
+            .is_some_and(|(_, said)| said.contains("[E600]: E1210"));
+        found.leave_out += usize::from(a.left_out > 0);
+        found.leave_out_in_two += usize::from(two.left_out > 0);
+        found.leave_out_and_stop += usize::from(a.left_out > 0 && stops);
+    };
+    std::thread::scope(|s| {
+        for _ in 0..workers.min(8) {
+            // As deep as cig lets a script go.
+            let deep = std::thread::Builder::new().stack_size(256 << 20);
+            deep.spawn_scoped(s, work).expect("a thread");
+        }
+    });
+    found.into_inner().unwrap()
+}
+
+/// A wrong value that comes in by some way the checker believes is found by a
+/// check that was left out ([`audit_with`]); one that comes in by a way it
+/// follows is found where every program finds it.
+#[test]
+fn what_is_not_what_its_type_says_slips_past_no_check() {
+    let count = from_env("CIGAR_SLIPPED_COUNT", 1_500);
+    let s = slipped_run(from_env("CIGAR_SLIPPED_SEED", 1), count);
+    assert!(s.wrong.is_empty(), "{}", s.wrong.join("\n\n"));
+    // The programs are worth something only as long as most are accepted, many
+    // leave checks out, and many of those are stopped.
+    let part = |n: usize| n as f64 / count as f64;
+    eprintln!("{count} programs: {s:?}");
+    assert!(part(s.accepted) > 0.5, "{s:?}");
+    assert!(part(s.leave_out) > 0.2, "{s:?}");
+    assert!(part(s.leave_out_in_two) > 0.2, "{s:?}");
+    assert!(part(s.leave_out_and_stop) > 0.05, "{s:?}");
 }
 
 /// Not a test of its own: [`slice_apart`] asks for it, with a seed and a count.

@@ -953,7 +953,8 @@ type system are written; each rule has programs in `tests/corpus` and
     what they were given: `slice`, `reverse`, `sort`, `unique`, `copy` and
     `filter` give a list of the list's own items, `pop`, `first`, `last`,
     `min` and `max` one of them or `null`, a map's `values` its values, and
-    `math.abs`, `math.min` and `math.max` of numbers one of the numbers. The
+    `math.abs`, `math.min` and `math.max` of numbers one of the numbers;
+    `map` gives a list of what its function is proven to give. The
     table is `src/typeck/fixed.rs`, and a test asks cig about every row. Any
     other built-in's result (`json.parse`, `fs.read_text`) is checked where
     it meets a declared type. `m.get(k, d)` gives a value of the map or `d`.
@@ -963,11 +964,23 @@ type system are written; each rule has programs in `tests/corpus` and
   - **A record written out is a map written out.** `P { x: a, y: b }` with
     every field, in the record's order, is the map the constructor would
     make (`{__record: "P", x: a, y: b}`), so a record has one shape wherever
-    it is made. A field that is not proven is checked where it is given, by
-    the constructor's own words (`P.x should be Float`). A field left to its
-    default, fields in another order, a record with type parameters and a
-    record made from data nobody checked go through the constructor. What
-    prints, compares, derives and errors is the same.
+    it is made, with type parameters or without. A field that is not proven
+    is checked where it is given, by the constructor's own words (`P.x should
+    be Float`). With a field left to its default, or in another order, the
+    record is put in order and no field is checked again. A record made from
+    data nobody checked goes through the constructor. What prints, compares,
+    derives and errors is the same.
+  - **What generic code does with proven values is proven** (otmof-ops/cig-script#388).
+    A value typed `T` is a `T` inside the function, and each call says what
+    the `T` is, by the arguments it can prove. So `put(b, 1)` into a
+    `Bag<Int>` checks nothing, and neither does what comes out of it. A
+    function that is handed over is held to its signature from both sides:
+    what it is called with is proven if all that is done with it is to call
+    it with proven values, and what it gives is proven if every function
+    handed over is proven to give that. Then a `pack` has no check on its
+    parameters, and a named function goes without its door. `xs.map(f)`,
+    `filter`, `each`, `any`, `all`, `find`, `sort_by` and `reduce` call `f`
+    with the items of `xs`, which are proven if `xs` is.
   - **A function that writes no result** is not checked where what it gives
     meets a type, when every way out of it gives the same thing:
     `pull build(depth) { ... snuff Node { ... } }` with a `Node` at each
@@ -985,16 +998,19 @@ type system are written; each rule has programs in `tests/corpus` and
     Lists, maps and records inside are looked into the same way, and the
     error names the path to the part that does not fit: `E1210 p should be
     P and is P: p.xs[2].a is Text "t", not Int`. What a `match` takes out of
-    a value nobody typed is believed only once it meets a type. A value
-    nested deeper than cig calls go (4,000) stops with cig's `E506`. The
+    a value nobody typed is believed only once it meets a type. A type that
+    can hold another of its own kind may have values with no end (a tree
+    whose nodes name their parent) and is never walked: a program that would
+    have to check one keeps every check, and tests it by its name. The
     walk is paid where a value comes out of an `Any` into a type, once, and
     grows with the value. A variant made of proven parts is the map its
     constructor makes, written out, as a record is. A program that keeps
     every check tests a record by its name, as before: there each use is
     checked again.
   - **The door.** A function is also reached by code that is not checked
-    against its signature: as a value (`stick f: Any = inc`, `xs.map(inc)`,
-    `[inc]`), or with type parameters. Such a use names the function's door,
+    against its signature: as a value (`stick f: Any = inc`, `[inc]`), or by
+    a call with something in it that is not proven where a type parameter
+    or another file is between. Such a use names the function's door,
     `__cg_door_inc`, written on the function's own line, which checks each
     parameter and calls it. A function nothing reaches that way has none.
   - **A method of an `impl`** written for one type is a function like any
@@ -1012,7 +1028,10 @@ type system are written; each rule has programs in `tests/corpus` and
     does not say in two ways the checker cannot follow: a write through an
     `Any` or into a list or map of `Any` (`a.push("x")` where `a` is the
     typed list seen as an `Any`), and a value it cannot prove put into a
-    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A write
+    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A list or a
+    map that the code has just made and given to nobody yet is written into
+    freely (`roll out = []`, then `out.push(x)` in a loop, then `snuff out`):
+    no other name says what it holds. A write
     the lowering makes itself (in a derived `impl`, in what holds a
     `Map<K, V>`) is into what its helper keeps, and does not count. A program
     that does either anywhere, in the file or in a module it uses, or that
@@ -1020,7 +1039,8 @@ type system are written; each rule has programs in `tests/corpus` and
     each a little cheaper.
   - **A module** is lowered as a file is. Its functions call one another
     with no guards, and what it hands to the file that uses it
-    (`plan.double`) is each function's door.
+    (`plan.double`) is each function's door. A call whose arguments are all
+    proven goes past the door to the function itself.
   - **What does not change:** what a program prints, its errors and their
     codes. An `E1210` for a parameter names it as before (`inc: n should be
     Int`), at the call that handed the value over.
@@ -1028,7 +1048,9 @@ type system are written; each rule has programs in `tests/corpus` and
     and a `snuff`: a typed program now takes fewer steps, which shows in a
     step budget (`cigar run --max-steps`) and in nothing else.
   The reasons, what was weighed and the measurements are in
-  [ADR 0003](decisions/0003-checks-at-boundaries.md).
+  [ADR 0003](decisions/0003-checks-at-boundaries.md) and, for generic code,
+  other files and lists nobody typed, in
+  [ADR 0004](decisions/0004-generic-code-is-proven-too.md).
 - **Every path returns.** A function whose result is not `T?`, `Null` or `Any`
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on

@@ -349,6 +349,7 @@ fn text_method(name: &str) -> Option<Sig> {
         "pad_left" | "pad_right" => sig(vec![Ty::Int, Ty::Text], 1, t),
         "is_empty" => sig(vec![], 0, Ty::Bool),
         "to_float" => sig(vec![], 0, Ty::Float),
+        "count" => sig(vec![t], 0, Ty::Int),
         _ => return None,
     })
 }
@@ -396,6 +397,11 @@ fn list_method(name: &str) -> Option<Sig> {
         "zip" => gens(T, sig(vec![list(ANY)], 0, list(list(ANY)))),
         "enumerate" => gens(T, sig(vec![], 0, list(list(ANY)))),
         "chunks" => gens(T, sig(vec![Ty::Int], 0, list(lt()))),
+        "repeat" => gens(T, sig(vec![Ty::Int], 0, lt())),
+        "count" => gens(T, sig(vec![ANY], 0, Ty::Int)),
+        "counts" => gens(T, sig(vec![], 0, map(Ty::Int))),
+        // appends in place and gives the list back; the other is only read
+        "extend" => gens(T, sig(vec![Ty::ListView(Box::new(t()))], 0, lt())),
         _ => return None,
     })
 }
@@ -419,6 +425,9 @@ fn map_method(name: &str) -> Option<Sig> {
         "remove" => gens(V, sig(vec![Ty::Text], 0, opt(v()))),
         "merge" => gens(V, sig(vec![mv()], 0, mv())),
         "copy" => gens(V, sig(vec![], 0, mv())),
+        // (key, by?): adds in place, from 0 where there is no such key, and
+        // gives the sum
+        "inc" => gens(V, sig(vec![Ty::Text, v()], 1, v())),
         _ => return None,
     })
 }
@@ -651,6 +660,27 @@ mod tests {
         "len", "is_empty", "keys", "values", "entries", "has", "get", "set", "remove", "merge",
         "copy",
     ];
+
+    /// A method the checker holds no signature for is one it can't follow: what
+    /// it writes, it writes unseen.
+    #[test]
+    fn every_method_cig_has_is_known() {
+        use cigscript::value::Value;
+        for (of, value) in [
+            (Ty::Text, Value::str("")),
+            (Ty::List(Box::new(Ty::Int)), Value::list(Vec::new())),
+            (Ty::Map(Box::new(Ty::Int)), Value::map(Default::default())),
+        ] {
+            let names: Vec<&str> = cigscript::stdlib::method_names(&value).collect();
+            assert!(names.len() > 10, "{of}: {names:?}");
+            for name in names {
+                assert!(
+                    method(&of, name).is_some(),
+                    "no signature: `{name}` of `{of}`"
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_function_in_cigs_tables_is_known_with_its_effect() {

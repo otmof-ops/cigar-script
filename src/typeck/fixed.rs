@@ -43,7 +43,8 @@ pub enum Gives {
     Null,
     /// A list of texts.
     Texts,
-    /// A list of items the list it is called on holds (`slice`, `sort`).
+    /// A list of items the list it is called on holds (`slice`, `sort`,
+    /// `repeat`).
     ItsItems,
     /// An item of the list it is called on, or `null` (`pop`, `first`).
     AnItemOrNull,
@@ -156,6 +157,7 @@ pub const ROWS: &[Row] = &[
     row(On::List, "sort_by", Gives::ItsItems),
     row(On::List, "unique", Gives::ItsItems),
     row(On::List, "copy", Gives::ItsItems),
+    row(On::List, "repeat", Gives::ItsItems),
     row(On::List, "filter", Gives::ItsItems),
     row(On::List, "pop", Gives::AnItemOrNull),
     row(On::List, "first", Gives::AnItemOrNull),

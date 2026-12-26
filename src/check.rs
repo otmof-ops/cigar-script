@@ -26,7 +26,7 @@ use cigscript::diagnostics::{Diagnostic, Kind as DK};
 use cigscript::syntax::span::Span;
 
 use crate::features::Strength;
-use crate::lower::{self, Module};
+use crate::lower::{self, shapes, Module};
 use crate::{gate, own, resolve, strength, typeck, types};
 
 pub use crate::typeck::lint::Deny;
@@ -84,6 +84,8 @@ pub struct SourceMap {
     pub keeps_checks: bool,
     /// A module's text with the proven checks left out, when it has one.
     open: Option<String>,
+    /// What is proven of the functions a module exports.
+    proven: std::collections::HashMap<String, types::Proven>,
     /// What the checker knows the type of, in the lowered text's offsets
     /// ([`crate::prepare::TypeRow`]).
     pub types: Vec<crate::prepare::TypeRow>,
@@ -96,6 +98,13 @@ impl SourceMap {
     pub fn original(&self, p: usize) -> Option<usize> {
         let l = self.resolved.original(p);
         (l < self.lowered.appended_at()).then(|| self.lowered.original(l))
+    }
+
+    /// [`SourceMap::original`] for an offset in the text the program's types
+    /// were written for ([`types::Program`]): the lowered text before the
+    /// checker's own edits.
+    pub fn declared(&self, p: usize) -> Option<usize> {
+        (p < self.lowered.appended_at()).then(|| self.lowered.original(p))
     }
 
     /// Was the text at an offset in the lowered text written in the file,
@@ -513,7 +522,20 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     // cannot follow: otherwise a typed list may hold what its type does not
     // say, and every check stays where it was.
     // A write the checker cannot follow counts where the file wrote it.
-    let own_keeps = out.keeps_checks || out.unsafe_at.iter().any(|at| *at < lowered.appended_at());
+    let unsafe_write = out.unsafe_at.iter().any(|at| *at < lowered.appended_at());
+    // Nor when a check would stay that looks for the end of a value which may
+    // have none.
+    let no_end = || {
+        let endless = shapes::endless(&lowered.program);
+        !endless.is_empty() && {
+            let mut rs = out.resolutions.clone();
+            rs.extend(out.elide.iter().cloned());
+            let text = resolve::apply(&lowered.text, &rs).text;
+            let own = text.split(lower::APPENDED_MARK).next();
+            own.is_some_and(|own| shapes::tests_endless(&lowered.program, own))
+        }
+    };
+    let own_keeps = out.keeps_checks || unsafe_write || no_end();
     let keeps_checks = own_keeps
         || effective == Strength::Mild
         || env
@@ -551,6 +573,22 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     });
     if !keeps_checks && !env.module {
         resolutions.extend(if env.audit { out.audit } else { out.elide });
+        // The records put together here, and in the modules that are part of
+        // this text.
+        let here = |f: &str| {
+            let made = resolutions.iter().any(|r| match r {
+                typeck::Resolution::Rename { text, .. } => text == f,
+                _ => false,
+            });
+            made || lowered.text.contains(&format!("{f}("))
+        };
+        let put = shapes::put_together(&lowered.program, here);
+        if !put.is_empty() {
+            resolutions.push(typeck::Resolution::Insert {
+                at: lowered.text.len(),
+                text: put,
+            });
+        }
     } else {
         // Every check stays: the ones the checker would have left out too.
         resolutions.extend(out.kept);
@@ -560,6 +598,17 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
     if env.audit {
         // After everything else, so no place in the text moves.
         text.push_str(LEFT_OUT);
+        // The checks that were left out come back, and one of a value that may
+        // have no end goes by its name.
+        for name in shapes::endless(&lowered.program) {
+            let is = match lowered.program.records.contains_key(name) {
+                true => "_cg_is_record",
+                false => "_cg_is_enum",
+            };
+            let head = |of: &str| format!("pull _cg_{of}_{name}(v, a) {{");
+            text = text.replace(&head("in"), &head("no"));
+            text.push_str(&format!("{} snuff {is}(v, \"{name}\") }}\n", head("in")));
+        }
     }
 
     // The value of each `stick` and `roll` of the text that will run, by
@@ -651,6 +700,7 @@ fn check_cigar(source: &str, override_strength: Option<Strength>, env: &Env) -> 
         layers: out.layers,
         keeps_checks,
         open: opened,
+        proven: out.proven,
         types,
     };
     done(effective, text, errors, warnings, program, Some(map))
@@ -912,7 +962,19 @@ fn compile_module(path: &Path, name: &str, src: &str, opts: &lower::Options) -> 
         ),
         _ => (text.clone(), String::new()),
     };
-    let (exports, declared) = lower::module_names(src, &c.program);
+    let (mut exports, declared) = lower::module_names(src, &c.program);
+    for (name, export) in &mut exports {
+        let map = c.map.as_ref();
+        if let lower::Export::Function(sig) = export {
+            sig.proven = map
+                .and_then(|m| m.proven.get(name))
+                .cloned()
+                .unwrap_or_default();
+            sig.proven.endless = map
+                .and_then(|m| m.open.as_deref())
+                .is_some_and(|text| shapes::door_is_endless(&c.program, text, name));
+        }
+    }
     let parts = |text: &str| match (
         text.find(lower::APPENDED_MARK),
         text.find(lower::PROGRAM_MARK),

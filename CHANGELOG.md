@@ -8,6 +8,38 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What generic code does with proven values is proven** (otmof-ops/cig-script#388,
+  decision record 0004). One write the checker couldn't follow kept every
+  check of the whole program, and a generic container made one at each write.
+  Now each call says what a type parameter is, by the arguments it can prove,
+  and what follows from that is proven. The same goes for:
+  - a function that is handed over: what it is called with, and what it gives,
+    by a function of the file or by cig's `map`, `filter`, `each`, `any`,
+    `all`, `find`, `sort_by` and `reduce`;
+  - a call into another file, which goes past the function's door;
+  - a record with type parameters, or with its fields in another order;
+  - a list or a map nobody typed (`roll out = []`), as long as the code that
+    made it is all that has it.
+
+  Of the twelve public programs of Are We Fast Yet, eight kept every check.
+  None does now. Compiled, the twelve execute 0.29 of the instructions they did, and
+  0.92 of what their untyped twins in CigScript do (it was 3.2 times those).
+- **A correct program no longer stops with `E506` at a check** of a value that
+  leads back to itself (a tree whose nodes name their parent) or goes deeper
+  than calls do (a line of 5,000 records). Such a value is tested by its
+  name. The same held at the door of a module's function, in an `impl`, and in
+  the constructor of a record.
+- **Three ways for a wrong value past a type are closed.** `xs.extend(ys)` and
+  `m.inc(key)` write into the list or the map they are called on, which the
+  checker didn't know, so a text could get into a `List<Int>` with no check to
+  find it. A check of a function type (`stick f: (Int) -> Int = value`), and
+  the door of a function that takes one, tested nothing where checks are left
+  out: what came of it was `E404 cannot call string`, and is `E1210` now. As
+  writes, `extend` and `inc` are refused through a `stick` (`E1215`), as `push`
+  is. The checker now knows every method cig 1.26 has (`count`, `counts` and
+  `repeat` are new to it), and a test asks cig.
+- In an editor, the type of a name is found again in a file whose text the
+  checker has changed ahead of it.
 - **`time.mono_ns()`** (otmof-ops/cig-script#409): nanoseconds, an `Int`, on a
   clock that only goes forward, for how long something takes. The pin moves to
   the cig that has it.

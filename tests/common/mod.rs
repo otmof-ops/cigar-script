@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod slipped;
 pub mod well_typed;
 
 use cigarscript::check::{check_source, Checked, Kind as FileKind};
