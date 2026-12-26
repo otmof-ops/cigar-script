@@ -24,6 +24,14 @@ project follows semantic versioning.
   Of the twelve public programs of Are We Fast Yet, eight kept every check.
   None does now. Compiled, the twelve execute 0.29 of the instructions they did, and
   0.92 of what their untyped twins in CigScript do (it was 3.2 times those).
+- **The check of a record or an enum takes a third of what it did.** Where the
+  proven checks are left out, one that stays looks at every part. It built a
+  description of the type, looked for the type's test by its name, and walked
+  the value's keys. It calls the test and reads the fields by their names now:
+  4,800 instructions where it was 14,300 for a record of three fields, 3,700
+  for 16,500 for a variant with two. CD of Are We Fast Yet, whose tree calls a
+  comparison function through its door, went from 1.75 to 1.07 times the
+  instructions of its CigScript twin.
 - **A correct program no longer stops with `E506` at a check** of a value that
   leads back to itself (a tree whose nodes name their parent) or goes deeper
   than calls do (a line of 5,000 records). Such a value is tested by its
@@ -41,8 +49,10 @@ project follows semantic versioning.
 - In an editor, the type of a name is found again in a file whose text the
   checker has changed ahead of it.
 - **`time.mono_ns()`** (otmof-ops/cig-script#409): nanoseconds, an `Int`, on a
-  clock that only goes forward, for how long something takes. The pin moves to
-  the cig that has it.
+  clock that only goes forward, for how long something takes.
+- **cig at the commit where a function kept by itself goes with its call**
+  (otmof-ops/cig-script#413). A `pull` declared inside another function no
+  longer keeps what it can see until the run ends.
 - **What a module declares is usable in the program that uses it (#68, #69,
   #70).**
   - **An `impl` is the whole program's (#68).** A bounded function in a

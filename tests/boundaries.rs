@@ -667,10 +667,35 @@ fn a_check_that_stays_looks_inside_a_record() {
         "`_cg_fits` tests a record by its name"
     );
     assert!(text.contains("pull _cg_in_P(v, a) {"));
+    // By that test itself, with nothing to look it up by.
+    assert!(
+        own(&text).contains("if not _cg_in_P(p, null) {"),
+        "{}",
+        own(&text)
+    );
     let (code, _, err) = run(src);
     assert_ne!(code, 0);
     assert!(
         err.contains("E1210 p should be P and is P: p.a is Text \"t\", not Int"),
+        "{err}"
+    );
+    // One that may be null, and a list of them, by the same test.
+    let (code, out, err) = run("strength medium\n\
+         pull loose(v: Any) -> Any { snuff v }\n\
+         record P { a: Int }\n\
+         record Two { one: P?, more: List<P>? }\n\
+         stick none: P? = loose(null)\n\
+         stick some: P? = loose(P { a: 1 })\n\
+         stick many: List<P> = loose([P { a: 2 }, P { a: 3 }])\n\
+         stick two: Two = loose(Two { one: null, more: null })\n\
+         stick both: Two = loose(Two { one: P { a: 4 }, more: [P { a: 5 }] })\n\
+         exhale none == null, some?.a, many.len(), two, both\n\
+         stick wrong: List<P> = loose([P { a: 2 }, null])\n");
+    let printed =
+        "true 1 2 Two { one: null, more: null } Two { one: P { a: 4 }, more: [P { a: 5 }] }\n";
+    assert_eq!((code == 0, out.as_str()), (false, printed), "{err}");
+    assert!(
+        err.contains("E1210 wrong should be List<P> and is List: wrong[1] is null"),
         "{err}"
     );
     // A program that keeps every check believes nothing a check let

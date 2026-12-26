@@ -101,7 +101,7 @@ The twelve public programs of Are We Fast Yet (otmof-ops/cig-script, `bench/fiel
 | Mandelbrot | 0.29 | 0.29 | 1.00 | 1.03 |
 | **all, geometric mean** | **3.21** | **0.92** | **0.29** | **0.39** |
 
-CD keeps 1.76 for one reason: its tree holds a comparison function in a field, so that function goes by its door, and the door tests a whole record at each comparison. Called without it the program takes 0.87.
+CD keeps 1.76 for one reason: its tree holds a comparison function in a field, so that function goes by its door, and the door tests a whole record at each comparison. Called without it the program takes 0.87. With the test that reads the fields (0003) it takes 1.07.
 
 `cigar check` does more work on a small file (5 % more for `derive-json.cigar`) and less on one that kept every check before, which was lowered twice (CD 0.71, Havlak 0.76, Json 0.73).
 

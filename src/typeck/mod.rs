@@ -837,6 +837,8 @@ struct Dispatcher {
 /// { cough _cg_why(var, <type>, "<what>") }`.
 struct Guard {
     var: String,
+    /// The call of `_cg_fits` in it, where the test is one.
+    test: Option<Span>,
     want: Ty,
     what: String,
     span: Span,
@@ -864,8 +866,14 @@ fn guard_of(s: &Stmt) -> Option<Guard> {
     else {
         return None;
     };
-    let [(_, blk)] = branches.as_slice() else {
+    let [(cond, blk)] = branches.as_slice() else {
         return None;
+    };
+    let test = match &cond.kind {
+        ExprKind::Unary { expr, .. } => matches!(&expr.kind, ExprKind::Call { callee, .. }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "_cg_fits"))
+        .then_some(expr.span),
+        _ => None,
     };
     let [Stmt::Cough { value, .. }] = blk.stmts.as_slice() else {
         return None;
@@ -881,6 +889,7 @@ fn guard_of(s: &Stmt) -> Option<Guard> {
     };
     Some(Guard {
         var: var.clone(),
+        test,
         want: decode_test(&args[1])?,
         what: lit_str(&args[2])?,
         span: *span,
@@ -1653,26 +1662,55 @@ impl<'a> Ck<'a> {
         };
         self.locals += 1;
         let f = format!("__cg_l{}", self.locals);
-        let guard = crate::lower::guard_with("v", t, what, self.quick);
-        let rs = [
-            Resolution::Insert {
-                at: end,
-                text: format!("; pull {f}(v) {{ {guard}; snuff v }}"),
-            },
-            Resolution::Wrap {
-                start: e.span.start,
-                end: e.span.end,
-                pre: format!("{f}("),
-                post: ")".into(),
-            },
-        ];
-        if later {
-            self.audit.extend(rs.iter().cloned());
-            self.elide.extend(rs);
-        } else {
-            self.resolutions.extend(rs);
+        let by = |guard: String| {
+            [
+                Resolution::Insert {
+                    at: end,
+                    text: format!("; pull {f}(v) {{ {guard}; snuff v }}"),
+                },
+                Resolution::Wrap {
+                    start: e.span.start,
+                    end: e.span.end,
+                    pre: format!("{f}("),
+                    post: ")".into(),
+                },
+            ]
+        };
+        let whole = by(self.whole_guard("v", t, what));
+        self.audit.extend(whole.iter().cloned());
+        self.elide.extend(whole);
+        if !later {
+            let named = crate::lower::guard_with("v", t, what, self.quick);
+            self.kept.extend(by(named));
         }
         true
+    }
+
+    /// The guard `g` stays where the proven ones are left out. There the test of
+    /// a record or an enum is of every part, which its type's own function does.
+    fn stays(&mut self, g: &Guard) {
+        let whole = crate::lower::shapes::whole_test(self.prog, &g.var, &g.want);
+        if let (Some(at), Some(text)) = (g.test, whole) {
+            let own = Resolution::Rename {
+                start: at.start,
+                end: at.end,
+                text,
+            };
+            self.audit.push(own.clone());
+            self.elide.push(own);
+        }
+    }
+
+    /// A check that `var` is a `t`, for the text that leaves the proven ones
+    /// out ([`Ck::stays`]).
+    fn whole_guard(&self, var: &str, t: &Ty, what: &str) -> String {
+        match crate::lower::shapes::whole_test(self.prog, var, t) {
+            Some(test) => {
+                let d = crate::lower::ty::descriptor(t);
+                format!("if not {test} {{ cough _cg_why({var}, {d}, \"{what}\") }}")
+            }
+            None => crate::lower::guard_with(var, t, what, self.quick),
+        }
     }
 
     /// The guard `g` cannot fail: `out` takes it out, and the audit keeps it
@@ -2647,9 +2685,7 @@ impl<'a> Ck<'a> {
                 end: g.span.end,
             });
             audits.push(g.kept());
-            guards.push(crate::lower::guard_with(
-                &g.var, &g.want, &g.what, self.quick,
-            ));
+            guards.push(self.whole_guard(&g.var, &g.want, &g.what));
             wants.push((g.var.clone(), g.want.clone()));
             self.param_guards.insert(g.span.start);
         }
@@ -4121,7 +4157,11 @@ impl<'a> Ck<'a> {
                     b.coming.remove(name);
                 }
                 if let Some(g) = guard {
+                    let left_out = self.audit.len();
                     self.guard_decision(ss, i, &g);
+                    if self.audit.len() == left_out && !self.param_guards.contains(&g.span.start) {
+                        self.stays(&g);
+                    }
                 }
                 i += 1;
             }
@@ -4919,11 +4959,15 @@ impl<'a> Ck<'a> {
                         self.unsafe_at.push(value.span.start);
                     }
                     if matches!(d, Ty::Sized(_)) || (unseen && checked && !proven) {
-                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
-                        self.resolutions.push(Resolution::Insert {
+                        let by = |guard: String| Resolution::Insert {
                             at: value.span.end,
-                            text,
-                        });
+                            text: format!("; {guard}"),
+                        };
+                        let whole = by(self.whole_guard(n, &d, n));
+                        self.audit.push(whole.clone());
+                        self.elide.push(whole);
+                        let named = crate::lower::guard_with(n, &d, n, self.quick);
+                        self.kept.push(by(named));
                     } else if unseen && checked {
                         // An `Any` by its type, and proven by its shape
                         // (`(v - low) / BASE`): the check is written only
@@ -4941,7 +4985,7 @@ impl<'a> Ck<'a> {
                         // Not an `Any`, and not proven either: the name
                         // stays proven by a check that goes in with the
                         // edits that take the other checks out.
-                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
+                        let text = format!("; {}", self.whole_guard(n, &d, n));
                         let check = Resolution::Insert {
                             at: value.span.end,
                             text,
