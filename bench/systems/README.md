@@ -41,7 +41,7 @@ python3 bench/systems/check.py --rows $R/rows.jsonl --numbers $R/numbers.json \
 
 A `cigcompile` built from a commit pins a cig that may not be released: name that cig with `--runtime /path/to/cig`, or its programs run on the last release and get no native code.
 
-`all` is `tools build inputs expect check floor time count startup calls tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
+`all` is `tools build inputs expect check floor time count startup calls held tail simd costs phases`, and any of them can be asked for alone (`run.py --out $R time --only nbody,json --rounds 3`): rows are appended, and `SPEC.md` B1 says which row of a key counts. `--rustc` is the real compiler, not rustup's proxy: the proxy picks its toolchain from the working directory.
 
 The machine has to be quiet for the times to mean anything; the instruction counts do not mind. `run.py` writes the load average into every round's rows, and the paper prints the lowest and the highest.
 
@@ -49,7 +49,7 @@ The machine has to be quiet for the times to mean anything; the instruction coun
 
 | the paper's table | part of `run.py` |
 |---|---|
-| times, spreads, memory | `time` |
+| times, spreads, memory | `time`; `held` (what `hello` holds as it ends, its own memory apart from its file) |
 | instructions, and every ratio by instructions | `count` (and `floor`) |
 | start-up | `startup`, `calls` (the system calls of one `hello`), `costs` (what a program with a loop does once) |
 | size, what a program adds to the runtime, build time, same bytes, how much became native code and why none did | `build` |

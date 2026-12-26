@@ -79,7 +79,7 @@ class Numbers:
                 self.last[(part, r["program"], r["side"], r.get("budget"))] = r
             elif part == "phases":
                 self.last[(part, r["side"], r.get("n"))] = r
-            elif part == "calls":
+            elif part in ("calls", "held"):
                 self.last[(part, r["side"])] = r
             elif part in ("time", "count"):
                 self.samples.setdefault((part, r["program"], r["side"], r["size"]), []).append(r)
@@ -192,6 +192,9 @@ class Numbers:
                 self.put("calls." + key[1], r["calls"], str(r["calls"]))
                 self.put("calls-opens." + key[1], r["opens"], str(r["opens"]))
                 self.put("calls-failed." + key[1], r["failed"], str(r["failed"]))
+            elif key[0] == "held" and r["status"] == "ok":
+                self.put("held-own." + key[1], r["anon_kb"], mb(r["anon_kb"]))
+                self.put("held-file." + key[1], r["file_kb"], mb(r["file_kb"]))
         for key, r in self.last.items():
             if key[0] == "phases" and r["status"] == "ok":
                 s, n = key[1], key[2]
@@ -375,6 +378,10 @@ class Numbers:
             return self.per_program(COMPUTE + ["hello"], small, lambda p, s: self.cell("peak.%s.%s.small" % (p, s)))
         if name == "memory-full":
             return self.per_program(COMPUTE, SYSTEMS, lambda p, s: self.cell("peak.%s.%s.%s" % (p, s, self.real_size(p, "full"))))
+        if name == "held":
+            return self.make(["side", "its own memory", "pages of its file"],
+                             [[LABEL[s], self.cell("held-own." + s), self.cell("held-file." + s)]
+                              for s in SYSTEMS + CIG if "held-own." + s in self.keys])
         if name == "startup":
             rows = []
             for s in SYSTEMS + CIG + NATIVE:

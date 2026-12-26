@@ -60,6 +60,8 @@ def compute(rows):
             last["phases", r["side"], r.get("n")] = r
         elif part == "calls":
             last["calls", r["side"]] = r
+        elif part == "held":
+            last["held", r["side"]] = r
         elif part in ("time", "count"):
             many.setdefault((part, r["program"], r["side"], r["size"]), []).append(r)
         elif part == "startup":
@@ -220,6 +222,9 @@ def compute(rows):
             k["calls." + key[1]] = (str(r["calls"]), r["calls"])
             k["calls-opens." + key[1]] = (str(r["opens"]), r["opens"])
             k["calls-failed." + key[1]] = (str(r["failed"]), r["failed"])
+        if key[0] == "held" and r["status"] == "ok":
+            for name, member in (("own", "anon_kb"), ("file", "file_kb")):
+                k["held-%s.%s" % (name, key[1])] = ("%.1f" % (r[member] * 1024 / 1e6), r[member])
 
     # hashmap, phase by phase
     phase_sizes = {}
@@ -419,6 +424,9 @@ def tables(k, sizes, phase_sizes, earlier):
         "ratio-full": ratio_full,
         "memory-small": lambda: grid(SET + ["hello"], small_sides, lambda p, s: cell("peak.%s.%s.small" % (p, s))),
         "memory-full": lambda: grid(SET, SYS, lambda p, s: cell("peak.%s.%s.%s" % (p, s, full_of(p)))),
+        "held": lambda: markdown(["side", "its own memory", "pages of its file"],
+                                 [[NAMES[s], cell("held-own." + s), cell("held-file." + s)]
+                                  for s in SYS + CG if "held-own." + s in k]),
         "startup": startup,
         "size": lambda: grid(SIXTEEN, small_sides, lambda p, s: cell("size.%s.%s" % (p, s))),
         "build": build,

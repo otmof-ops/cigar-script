@@ -102,6 +102,7 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | run time | `time` | wall time from just before `fork` until the child is reaped (monotonic clock); user and system time from `wait4`. In each round every pair runs once, in an order drawn from a seeded generator, so drift falls on every pair alike |
 | instructions, cycles | `count` | `sudo -n taskset -c 2 perf stat -e cpu_core/instructions/u,cpu_core/cycles/u`, user mode only; `launch -x` drops back to the user and becomes the program, so there is one process in the count. The floor (the launcher's own instructions) is subtracted (B4) |
 | peak memory | `time` | `ru_maxrss` from `wait4`. A child's peak carries its parent's memory at the fork; the parent here is `launch`, whose share is the `floor` reading |
+| what a start holds | `held` | `hello`, once a side, stopped at its exit (`launch -m`, ptrace) and read in `/proc/PID/status`: `RssAnon`, the program's own memory, and `RssFile`, the pages of files it has mapped, which are its own file's |
 | start-up | `startup`, `calls` | `hello`, 200 runs a side, wall time as above; and the system calls of one run of it, by `strace -f -c` (the total, the failed ones, the `open` and `openat` calls) |
 | what a program does once | `costs` | the instructions of the smaller of the two runs of a loop turn (B6), less its turns: the start of a program that does something, and whatever it does before and after its loop |
 | native code | `build` | what `cigcompile build --json` says of a CigarScript program: whether the top level has native code, how many functions have any (`compiled` of `compiled + left`), how many have an *entry*, and how many of the bodies were compiled with the types the file declares (`guessed`). For a program that comes out with no native code (stage `b`) the kit builds it once more with `--stage c`, untimed, and keeps the note cigcompile gives. cigcompile makes native code of two kinds (its `docs/commands.md`): a **body** is the machine code of a function's loops, run on the frame the VM made, with the interpreter doing whatever in the loop has no machine code; an **entry** is a whole function whose every value is an int, a float, a bool or null. The reasons it prints (`it is called with a list`) are why a function has no entry |
@@ -132,9 +133,10 @@ Every program is started by `launch` (static, in C) under `limited.sh` (a memory
 | `simd` | (`program`, `side`) | `packed`, `wide` |
 | `costs` | (`program`, `side`, `budget`) | `status`, `turns`, `turns_small`, `instructions_small`, `instructions_large`, `cycles_small`, `cycles_large` |
 | `calls` | `side` | `status`, `calls`, `failed`, `opens` |
+| `held` | `side` | `status`, `anon_kb`, `file_kb` |
 | `phases` | (`side`, `n`) | `status`, `instructions_1`, `instructions_2`, `instructions_3` |
 
-For `build`, `check`, `tail`, `simd`, `costs`, `phases` and `calls` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
+For `build`, `check`, `tail`, `simd`, `costs`, `phases`, `calls` and `held` **the last row of a key is the one that counts.** For `time`, `count`, `startup`, `floor` and `floor-count` every row is a sample.
 
 ### B2. Programs, sides, sizes and valid pairs
 
@@ -212,6 +214,8 @@ Per side S: `build-total.S`, the sum of `build.clean.P.S` over the compute set, 
 
 **A loop turn,** for each (P, S, budget) whose last `costs` row is `ok`: the key's last part is `S` when `budget` is null, else `S.budget` (`cigar.off`, `cigar.on`): `turn.P.S` = `(instructions_large - instructions_small) / turns` (turn), `turn-cycles.P.S` the same with cycles (turn), `turn-count.P` = `turns` of the last such row of P (count), and, when the row has `turns_small`, `once.P.S` = `(instructions_small - floor_instructions - turn.P.S * turns_small) / 1e6` (M): what the program does once.
 
+**What `hello` holds,** for each side S whose last `held` row is `ok`: `held-own.S` (`anon_kb`, MB) and `held-file.S` (`file_kb`, MB).
+
 **System calls,** for each side S whose last `calls` row is `ok`: `calls.S` (`calls`), `calls-failed.S` (`failed`), `calls-opens.S` (`opens`): counts.
 
 **`hashmap`, phase by phase,** for each (S, n) whose last `phases` row is `ok`. The row holds the instruction counts of `probes/hashmap-phases.cigar` stopped after its inserts (`instructions_1`), after its lookups (`_2`) and after its removals (`_3`), with n keys: `phase.insert.S.n` = `(instructions_1 - floor_instructions) / n` (it carries the program's start, spread over n inserts), `phase.lookup.S.n` = `(instructions_2 - instructions_1) / (2 * n)`, `phase.removal.S.n` = `(instructions_3 - instructions_2) / ((n + 1) // 2)`; each `"%.0f"`.
@@ -256,6 +260,7 @@ A table is Markdown: a header line, an alignment line (`---` for a text column, 
 | `instructions-full` | as `wall-full` | the compute set | `instructions.P.S.full` |
 | `memory-small` | as `wall-small` | the compute set, then `hello` | `peak.P.S.small` |
 | `memory-full` | `program`, then the labels of `SYSTEMS` | the compute set | `peak.P.S.full` |
+| `held` | `side`, `its own memory`, `pages of its file` | `SYSTEMS`, `CIG` that have `held-own.S` | `held-own.S`, `held-file.S` |
 | `startup` | `side`, `median, us`, `p10–p90, us`, `instructions, M`, `system calls`, `peak, MB`, `runs` | `SYSTEMS`, `CIG`, `NATIVE` that have `startup.S` | `startup.S`, p10–p90 joined by `–`, `instructions.hello.S.small`, `calls.S`, `startup-peak.S`, `startup-runs.S` |
 | `once` | `program`, `C`, `Rust`, `CigarScript, types off`, `CigarScript` | `nbody`, `spectral-norm`, `mandelbrot` | `once.P.c`, `once.P.rust`, `once.P.cig-untyped.off`, `once.P.cigar.off` |
 | `payload` | `program`, then the labels of `CIG` | the compute set, `hello`, `tail` | `payload.P.S` |

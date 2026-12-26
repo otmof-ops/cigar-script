@@ -3,7 +3,7 @@
 // launch: start one program for run.py and say what it used.
 //
 //   launch [-c CPU] [-u UID -g GID] [-i FILE] [-o FILE] [-e FILE] [-E NAME=VALUE]... [-n COUNT] [-r REPORT]
-//          [-x] [-T GAPS -C CPU] -- PROGRAM [ARGUMENT]...
+//          [-x] [-m] [-T GAPS -C CPU] -- PROGRAM [ARGUMENT]...
 //
 // The program's environment is exactly the -E entries. Its standard input, output and error are the files
 // given (/dev/null without one). For each of COUNT runs one line goes to REPORT, tab-separated:
@@ -18,6 +18,9 @@
 //   -u, -g   the child runs as this user and group: for a run started under `sudo perf stat`
 //   -x       no fork: this process becomes the program. Under `perf stat` the count is then the program's
 //            and a few thousand instructions of this file, with no second process in it
+//   -m       what the program holds as it ends, two columns more: its own memory (`RssAnon`), and pages of
+//            files, its own among them (`RssFile`), in kB. It is stopped at its exit to be read (ptrace), so
+//            its wall time is not one to use
 //   -T GAPS  the tail: the program's standard output is a pipe this process reads without sleeping, on the
 //            CPU given by -C. The time between one line's arrival and the next goes to GAPS, in nanoseconds,
 //            one a line; what was read still goes to the -o file, so the output is checked like any other
@@ -26,10 +29,12 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -60,14 +65,45 @@ static void redirect(const char *path, int fd, int flags) {
     if (file != fd) close(file);
 }
 
+/* The figure of a line of /proc/PID/status, in kB: -1 where there is none. */
+static long held(pid_t child, const char *name) {
+    char path[64], line[256];
+    long kb = -1;
+    snprintf(path, sizeof path, "/proc/%d/status", (int)child);
+    FILE *file = fopen(path, "r");
+    if (!file) return -1;
+    while (fgets(line, sizeof line, file)) {
+        if (strncmp(line, name, strlen(name)) == 0) kb = atol(line + strlen(name));
+    }
+    fclose(file);
+    return kb;
+}
+
+/* Lets a traced child run to its exit, and reads what it holds there. A signal that comes to it is handed on. */
+static void at_its_exit(pid_t child, long *anon, long *file) {
+    int status;
+    if (waitpid(child, &status, 0) < 0 || !WIFSTOPPED(status)) die("the traced program");
+    if (ptrace(PTRACE_SETOPTIONS, child, 0, PTRACE_O_TRACEEXIT) != 0) die("ptrace");
+    int signal = 0;
+    for (;;) {
+        if (ptrace(PTRACE_CONT, child, 0, signal) != 0) die("ptrace");
+        if (waitpid(child, &status, 0) < 0 || !WIFSTOPPED(status)) die("the traced program");
+        if (status >> 8 == (SIGTRAP | (PTRACE_EVENT_EXIT << 8))) break;
+        signal = WSTOPSIG(status);
+    }
+    *anon = held(child, "RssAnon:");
+    *file = held(child, "RssFile:");
+    if (ptrace(PTRACE_DETACH, child, 0, 0) != 0) die("ptrace");
+}
+
 int main(int argc, char **argv) {
-    int cpu = -1, reader_cpu = -1, count = 1, in_place = 0;
+    int cpu = -1, reader_cpu = -1, count = 1, in_place = 0, memory = 0;
     long uid = -1, gid = -1;
     const char *in = NULL, *out = NULL, *err = NULL, *report = NULL, *gaps = NULL;
     char *environment[256];
     int entries = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "+c:C:u:g:i:o:e:E:n:r:T:x")) != -1) {
+    while ((opt = getopt(argc, argv, "+c:C:u:g:i:o:e:E:n:r:T:xm")) != -1) {
         switch (opt) {
         case 'c': cpu = atoi(optarg); break;
         case 'C': reader_cpu = atoi(optarg); break;
@@ -87,6 +123,7 @@ int main(int argc, char **argv) {
         case 'r': report = optarg; break;
         case 'T': gaps = optarg; break;
         case 'x': in_place = 1; break;
+        case 'm': memory = 1; break;
         default: return 127;
         }
     }
@@ -130,9 +167,12 @@ int main(int argc, char **argv) {
                 redirect(out, 1, O_WRONLY | O_CREAT | O_TRUNC);
             }
             redirect(err, 2, O_WRONLY | O_CREAT | O_TRUNC);
+            if (memory && ptrace(PTRACE_TRACEME, 0, 0, 0) != 0) _exit(127);
             execve(program[0], program, environment);
             _exit(127);
         }
+        long anon = -1, file = -1;
+        if (memory) at_its_exit(child, &anon, &file);
         if (gaps) {
             close(line_pipe[1]);
             if (fcntl(line_pipe[0], F_SETFL, O_NONBLOCK) != 0) die("fcntl");
@@ -176,11 +216,13 @@ int main(int argc, char **argv) {
         if (wait4(child, &status, 0, &used) < 0) die("wait4");
         int64_t wall = now_ns() - start;
         if (report_file) {
-            fprintf(report_file, "%lld\t%lld\t%lld\t%ld\t%ld\t%ld\t%d\n", (long long)wall,
+            fprintf(report_file, "%lld\t%lld\t%lld\t%ld\t%ld\t%ld\t%d", (long long)wall,
                     (long long)used.ru_utime.tv_sec * 1000000 + used.ru_utime.tv_usec,
                     (long long)used.ru_stime.tv_sec * 1000000 + used.ru_stime.tv_usec, used.ru_maxrss,
                     used.ru_minflt, used.ru_majflt,
                     WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+            if (memory) fprintf(report_file, "\t%ld\t%ld", anon, file);
+            fputc('\n', report_file);
             fflush(report_file);
         }
     }

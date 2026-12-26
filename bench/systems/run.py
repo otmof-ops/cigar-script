@@ -32,6 +32,7 @@ The parts, each asked for by name, in the order they are usually run:
     count     instructions and cycles of one performance core, under `sudo -n perf stat`
     startup   `hello`, many runs of each side
     calls     the system calls one `hello` makes, by `strace -c`
+    held      what one `hello` holds as it ends: its own memory, and pages of its file
     tail      100,000 equal small requests: the time between one answer and the next
     simd      packed SIMD arithmetic in each program's own functions (objdump)
     costs     what a loop turn costs in machine instructions, by running two sizes and subtracting; for
@@ -265,7 +266,7 @@ class Kit:
                 "CIG_SEAL_KEY": "file", "CIG_REPORTS": "never", "CIG_DOCTOR": "0", "NO_COLOR": "1"}
 
     def start(self, command, env, *, memory=MEMORY, seconds=RUN_SECONDS, cpu=None, count=1, perf=False,
-              gaps=None, stdin=None, tag="run"):
+              gaps=None, stdin=None, held=False, tag="run"):
         """One program through limited.sh and launch. Returns (reports, stdout path, stderr text, counts)."""
         base = self.dir("runs", tag)
         out, err, report, perf_out = base + ".out", base + ".err", base + ".report", base + ".perf"
@@ -286,6 +287,8 @@ class Kit:
             launch += ["-n", str(count), "-r", report]
         if gaps:
             launch += ["-T", gaps, "-C", str(self.a.reader_cpu)]
+        if held:
+            launch += ["-m"]
         full = [self.limited, memory, str(seconds), "--"]
         if perf:
             full += ["sudo", "-n", "taskset", "-c", str(cpu), self.tools["perf"], "stat", "-x,", "-e", EVENTS,
@@ -296,7 +299,8 @@ class Kit:
             f = line.split("\t")
             reports.append({"wall_ns": int(f[0]), "user_us": int(f[1]), "sys_us": int(f[2]),
                             "peak_kb": int(f[3]), "minor_faults": int(f[4]), "major_faults": int(f[5]),
-                            "status": int(f[6])})
+                            "status": int(f[6]),
+                            **({"anon_kb": int(f[7]), "file_kb": int(f[8])} if len(f) > 8 else {})})
         counts = {}
         for line in read(perf_out).splitlines():
             f = line.split(",")
@@ -697,6 +701,18 @@ class Kit:
             self.row("calls", side=side, status="ok" if ok else "failed", calls=calls, failed=failed, opens=opens or 0)
         print("system calls counted", flush=True)
 
+    def part_held(self):
+        """What `hello` holds as it ends: its own memory, and pages of files, which are its own file's."""
+        for program, side, size in self.measured(["hello"], sizes=("small",)):
+            reports, out, err, _ = self.start(self.run_args(program, side, size), self.run_env(program, side),
+                                              cpu=self.a.cpu, held=True, tag="held")
+            status, why = self.verdict(program, size, reports, out, err)
+            fields = {k: reports[0].get(k) for k in ("anon_kb", "file_kb")} if reports else {}
+            if status == "ok" and min((v if v is not None else -1) for v in fields.values()) < 0:
+                status, why = "failed", "/proc said nothing at its exit"
+            self.row("held", side=side, status=status, **fields, **({"why": why} if status != "ok" else {}))
+        print("what hello holds read", flush=True)
+
     def part_tail(self):
         n = self.a.requests
         for side in self.sides:
@@ -863,7 +879,7 @@ def mandelbrot_turns(n):
     return turns
 
 
-PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "calls", "tail", "simd",
+PARTS = ["tools", "build", "inputs", "expect", "check", "floor", "time", "count", "startup", "calls", "held", "tail", "simd",
          "costs", "phases"]
 
 

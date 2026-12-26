@@ -187,6 +187,14 @@ target/release/cigar --version
 
 ## Measuring CigarScript
 
+**Beside Rust, C, C++ and Zig:** [Systems speed](docs/systems-speed.md) runs the
+same sixteen programs in all five, checks every output, and names the issue for
+every metric CigarScript loses. Compiled, it runs 25.7 times C's instructions in
+the geometric mean of fourteen programs (from 2.3 on `sort` and 3.1 on
+`mandelbrot` to 159 on `reverse-complement`), and 0.68 of what the same programs
+run with their types taken off. `bench/systems` makes the page and every number
+on it.
+
 `bench/bench.toml` is the manifest for `cig bench`, the family's benchmark tool
 ([docs](https://github.com/otmof-ops/cig-script/blob/main/docs/BENCH.md)). From a
 checkout with `cargo build --release` done, `cig`, `cigar` and a CigScript

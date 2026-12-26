@@ -132,11 +132,17 @@ Megabytes, median, from `wait4`. The launcher leaves {{floor.peak}} kB under eve
 
 {{table:memory-small}}
 
+`wait4` counts every page a program has mapped, pages of its own file among them, and a CigarScript program is a file of 19 MB. What one `hello` holds as it ends, in megabytes:
+
+{{table:held}}
+
+How many pages of a file are mapped is the kernel's doing: it maps at once what lies together in its cache. The same bytes in a file that was written anew can read as half of that or twice it. Its own memory is what a program asked for.
+
 At the full size, the four systems languages:
 
 {{table:memory-full}}
 
-**Where CigarScript's comes from.** `hello` is the floor of every CigarScript program, and it is the runtime's; the systems languages' `hello` is the floor of theirs. Above that floor: every value in a list is sixteen bytes, a whole number included (cig-compile's decision 0015); `xs.sort()` gives a second list beside the first; and a text cannot be changed in place, so the programs that build a text or turn one round (`fasta`, `reverse-complement`, `regex-redux`, `json`) hold it as a list of one-letter texts, sixteen bytes and more for each letter the others hold in one. A record is a map. {{issue:peak-memory}}
+**Where CigarScript's comes from.** `hello` is the floor of every CigarScript program: {{held-own.cigar}} MB of the runtime's own and the rest pages of the file; the systems languages' `hello` is the floor of theirs. Above that floor: every value in a list is sixteen bytes, a whole number included (cig-compile's decision 0015); `xs.sort()` gives a second list beside the first; and a text cannot be changed in place, so the programs that build a text or turn one round (`fasta`, `reverse-complement`, `regex-redux`, `json`) hold it as a list of one-letter texts, sixteen bytes and more for each letter the others hold in one. A record is a map. {{issue:peak-memory}}
 
 ## Start-up
 
@@ -204,7 +210,6 @@ The last column says how often the reader fell behind (two answers arrived in on
 - **Safety** is not a measurement: Rust and CigarScript check every index and have no undefined behavior outside `unsafe` and `unchecked`; C, C++ and Zig at `ReleaseFast` do not. The kit has a `zig-safe` side (`ReleaseSafe`) that is not in a default run.
 - **The bounds checks alone,** and a program built with no step count in it (see the costs table).
 - **What CigarScript's machine code is,** instruction by instruction, and with it SIMD: the kit reads an ELF file's text and cannot read the code a CigarScript program carries.
-- **What a CigarScript program's peak memory is made of:** the runtime's own pages against the program's heap.
 - **Where the tail's median goes** in a CigarScript program, and whether it has a tail of its own.
 - **Cranelift and LLVM as back ends.** Every CigarScript program here was made by the default back end.
 - **The other strengths** as sides of their own. `types off` is the typed program with its types off; a mild version of each program was not written.
