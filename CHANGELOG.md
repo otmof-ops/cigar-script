@@ -9,9 +9,10 @@ project follows semantic versioning.
 ## Unreleased
 
 - **The pin moves to the cig whose native code may read a list, a map and a
-  count where it lies** (cig-script's decision record 0028). Nothing changes
-  for a script. What the two repositories of the compiler are built with has to
-  be one cig, and the next CigCompile makes use of it.
+  count where it lies, and calls by itself** (cig-script's decision records 0028
+  and 0029). Nothing changes for a script. What the two repositories of the
+  compiler are built with has to be one cig, and the next CigCompile makes use
+  of it.
 - **What generic code does with proven values is proven** (otmof-ops/cig-script#388,
   decision record 0004). One write the checker couldn't follow kept every
   check of the whole program, and a generic container made one at each write.
