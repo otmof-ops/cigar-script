@@ -10,10 +10,11 @@ project follows semantic versioning.
 
 - **The pin moves to the cig whose native code may read a list, a map and a
   count where it lies, and calls by itself** (cig-script's decision records 0028
-  to 0030). What the two repositories of the compiler are built with has to be
+  to 0031). What the two repositories of the compiler are built with has to be
   one cig, and the next CigCompile makes use of it. For a script it means that a
-  function in a map (`o.f(x)`) is called like any other, and that `math.clamp`
-  with a bound that isn't a number is an error.
+  function in a map (`o.f(x)`) is called like any other, that a map read with
+  `json.parse` or `csv.read` is a record like one the script writes, and that
+  `math.clamp` with a bound that isn't a number is an error.
 - **What generic code does with proven values is proven** (otmof-ops/cig-script#388,
   decision record 0004). One write the checker couldn't follow kept every
   check of the whole program, and a generic container made one at each write.
