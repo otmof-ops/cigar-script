@@ -203,6 +203,8 @@ fn call(rng: &mut Rng, i: usize, r: &Row) -> Call {
         Gives::Bool => one("bool"),
         Gives::Null => one("null"),
         Gives::Texts => Want::ListOf(vec!["string".into()]),
+        Gives::Ints => Want::ListOf(vec!["int".into()]),
+        Gives::TextOrNull => Want::Kind(vec!["string".into(), "null".into()]),
         Gives::ItsItems | Gives::ItsValues => Want::ListOf(vec![item]),
         Gives::AnItemOrNull | Gives::AValueOrNull => Want::Kind(vec![item, "null".into()]),
         Gives::AnItem => Want::Kind(vec![item]),
@@ -316,6 +318,101 @@ fn every_row_is_what_cig_gives() {
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What the checker takes `op=` for (`stays_a` in `src/typeck/mod.rs`), asked of cig: what
+/// a place holds stays what it was, or cig raises an error.
+#[test]
+fn what_a_place_holds_stays_what_it_was() {
+    // What it holds, the signs, what is given, and what it may hold then.
+    type Claim = (
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let claims: &[Claim] = &[
+        // A `Float` holds a whole number too. (`2 * "ab"` is a text.)
+        (
+            &["int", "float"],
+            &["+", "-", "/"],
+            ANYTHING,
+            &["int", "float"],
+        ),
+        (
+            &["int", "float"],
+            &["*"],
+            &["int", "float"],
+            &["int", "float"],
+        ),
+        (&["string"], &["+"], ANYTHING, &["string"]),
+        (&["int"], &["+", "-", "*"], &["int"], &["int"]),
+        (&["list"], &["+"], &["list"], &["list"]),
+    ];
+    let mut rng = Rng(0x0F0F_1E1D);
+    let (mut script, mut wants) = (String::new(), Vec::new());
+    for claim in claims {
+        let (held, signs, given, may) = *claim;
+        for _ in 0..CALLS_A_ROW {
+            let held = rng.pick(held);
+            let (kind, sign) = (rng.pick(given), rng.pick(signs));
+            let (x, v) = (of_kind(&mut rng, held), of_kind(&mut rng, kind));
+            let n = wants.len();
+            script.push_str(&format!(
+                "try {{ roll x = {x}; x {sign}= {v}; exhale \"{n} \" + type_of(x) }} \
+                 ashtray e {{ exhale \"{n} raised\" }}\n"
+            ));
+            wants.push((format!("{x} {sign}= {v}"), may));
+        }
+    }
+    let (said, stderr) = lines_of(&script);
+    assert_eq!(
+        said.len(),
+        wants.len(),
+        "the script stopped early: {stderr}"
+    );
+    let mut held = 0;
+    for (n, (text, may)) in wants.iter().enumerate() {
+        let got = said[&n].as_str();
+        assert!(
+            got == "raised" || may.contains(&got),
+            "`{text}` leaves {got}"
+        );
+        held += usize::from(got != "raised");
+    }
+    assert!(
+        held > wants.len() / 3,
+        "cig answered {held} of {}",
+        wants.len()
+    );
+    println!("op=: {} asked, {held} answered", wants.len());
+}
+
+/// Runs `script`, each line of whose output is a number and what is said of it.
+fn lines_of(script: &str) -> (BTreeMap<usize, String>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("rows.cig"), script).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_cigar"))
+        .arg("--plain")
+        .arg("run")
+        .arg("--max-steps")
+        .arg("0")
+        .arg("rows.cig")
+        .current_dir(dir.path())
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .env("CIGSCRIPT_HOME", dir.path().join("cig"))
+        .env("CIG_SEAL_KEY", "file")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("cigar runs");
+    let of = |l: &str| {
+        let (n, said) = l.split_once(' ')?;
+        Some((n.parse().ok()?, said.to_string()))
+    };
+    let said = String::from_utf8_lossy(&out.stdout);
+    let said = said.lines().filter_map(of).collect();
+    (said, String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 /// How much of cig's registry the table speaks for: said, not required.

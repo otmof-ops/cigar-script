@@ -43,6 +43,10 @@ pub enum Gives {
     Null,
     /// A list of texts.
     Texts,
+    /// A list of whole numbers.
+    Ints,
+    /// A text, or `null`.
+    TextOrNull,
     /// A list of items the list it is called on holds (`slice`, `sort`,
     /// `repeat`).
     ItsItems,
@@ -94,6 +98,12 @@ const MATH: On = On::Module("math");
 const TEXT: On = On::Module("text");
 const HASH: On = On::Module("hash");
 const JSON: On = On::Module("json");
+const TIME: On = On::Module("time");
+const PATH: On = On::Module("path");
+const CSV: On = On::Module("csv");
+
+/// The modules that have a row.
+pub const MODULES: &[&str] = &["math", "text", "hash", "json", "time", "path", "csv"];
 
 pub const ROWS: &[Row] = &[
     row(On::Global, "len", Gives::Int),
@@ -104,6 +114,7 @@ pub const ROWS: &[Row] = &[
     row(On::Global, "int", Gives::Int),
     row(On::Global, "float", Gives::Number),
     row(On::Global, "keys", Gives::Texts),
+    row(On::Global, "range", Gives::Ints),
     row(MATH, "sqrt", Gives::Number),
     row(MATH, "floor", Gives::Int),
     row(MATH, "ceil", Gives::Int),
@@ -114,7 +125,25 @@ pub const ROWS: &[Row] = &[
     row(MATH, "max", Gives::AnArgument),
     row(MATH, "pow", Gives::Number),
     row(MATH, "clamp", Gives::AnArgument),
+    row(TIME, "now_ms", Gives::Int),
+    row(TIME, "mono_ns", Gives::Int),
+    row(TIME, "now_iso", Gives::Text),
+    row(TIME, "stamp", Gives::Text),
+    row(TIME, "format_ms", Gives::Text),
+    row(PATH, "join", Gives::Text),
+    row(PATH, "base", Gives::Text),
+    row(PATH, "ext", Gives::Text),
+    row(PATH, "stem", Gives::Text),
+    row(PATH, "dir", Gives::Text),
+    row(PATH, "normalize", Gives::Text),
+    row(PATH, "with_ext", Gives::Text),
+    row(PATH, "is_abs", Gives::Bool),
+    row(PATH, "abs", Gives::Text),
+    row(PATH, "parts", Gives::Texts),
+    row(CSV, "stringify", Gives::Text),
     row(TEXT, "matches", Gives::Bool),
+    row(TEXT, "find", Gives::TextOrNull),
+    row(TEXT, "template", Gives::Text),
     row(TEXT, "split", Gives::Texts),
     row(TEXT, "find_all", Gives::Texts),
     row(TEXT, "replace", Gives::Text),
@@ -139,12 +168,14 @@ pub const ROWS: &[Row] = &[
     row(On::Text, "is_empty", Gives::Bool),
     row(On::Text, "replace", Gives::Text),
     row(On::Text, "find", Gives::Int),
+    row(On::Text, "count", Gives::Int),
     row(On::Text, "slice", Gives::Text),
     row(On::Text, "repeat", Gives::Text),
     row(On::Text, "pad_left", Gives::Text),
     row(On::Text, "pad_right", Gives::Text),
     row(On::List, "len", Gives::Int),
     row(On::List, "index_of", Gives::Int),
+    row(On::List, "count", Gives::Int),
     row(On::List, "is_empty", Gives::Bool),
     row(On::List, "contains", Gives::Bool),
     row(On::List, "any", Gives::Bool),

@@ -76,6 +76,11 @@ impl Known {
             .filter_map(|(n, (name, t))| t.as_ref().map(|t| (*n, name.as_str(), t)))
     }
 
+    /// The type of the expression at `start..end`, if it was seen as one.
+    pub(super) fn of(&self, start: usize, end: usize) -> Option<&Ty> {
+        self.exprs.get(&(start, end))?.as_ref()
+    }
+
     pub(crate) fn expr(&mut self, start: usize, end: usize, ty: &Ty) {
         self.exprs
             .entry((start, end))
