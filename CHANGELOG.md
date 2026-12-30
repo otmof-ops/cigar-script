@@ -8,6 +8,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A list of lists is sorted by its items.** The pin moves to a cig that puts lists
+  and maps in order item by item, as `<` on two lists does here. Before, they went by
+  the way they print, so `[[10], [9]].sort()` left 10 in front of 9, and a key of two
+  parts (`xs.sort_by(pack(p: Person) => [p.city, -p.age])`) gave a wrong order. A NaN goes
+  behind every other number now. A list with NaNs in it could crash cig. The same cig
+  makes a list or a map in one block of memory, writes what a program says in blocks
+  where it says a lot, and loses no time on a `try` in which nothing is raised.
 - **The pin moves to the cig whose native code may read a list, a map and a
   count where it lies, and calls by itself** (cig-script's decision records 0028
   to 0031). What the two repositories of the compiler are built with has to be
