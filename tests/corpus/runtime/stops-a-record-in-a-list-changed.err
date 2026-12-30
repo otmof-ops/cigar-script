@@ -1,2 +1,2 @@
 E1210
-n should be Int and is Text "x"
+what goes into `ps[0].a` should be Int and is Text "x"

@@ -206,7 +206,7 @@ page; until then the message carries the whole explanation.
 | `E1230` | a type argument doesn't implement a bound: the type a call gives a bounded type parameter has no `impl` of one of its interfaces ("`Point` doesn't implement `Ord`, which `max` needs for `T`"); the hint names the bound and the `impl` to write. Also a generic `impl` whose pattern fits a type its own bound does not hold for, and an operator on a record or a bounded `T` with no `impl` of the operator's interface ("`Vec2` doesn't implement `Add`, which `+` needs"); and a `Map<K, V>` key or `Set<T>` element type without `Hash` or `Eq` |
 | `E1231` | `impl`s that break coherence: two `impl`s of one interface whose types can be the same type (named both, with the first one's line, or its module when a module the file uses wrote it), or an `impl` of a module's interface for a type this file does not declare (an orphan) |
 | `E1232` | `derive(X)` on a record or enum with a field that does not implement `X` (named, with its type); `derive(Copy)` with a field that is not a copy type; `derive(Json)` with a field that has no JSON form; `derive(Default)` on an enum |
-| `E1210` | **at run time**: a value entering a typed place does not fit it (`E1210 double: n should be Int and is Text "x"`). For a list or map the message names the path to the first part that does not fit: `E1210 xs should be List<u8> and is List: xs[2] is 300, outside u8 (0 to 255)`, `m.users[0].age is Text "old", not u8`. The path starts at the name the value was given (`xs`, `m`, `Pixel.shades`), or at `value` for a place with no name of its own (a result, `json.parse<T>`) |
+| `E1210` | **at run time**: a value entering a typed place does not fit it (`E1210 double: n should be Int and is Text "x"`, ``E1210 what goes into `xs` should be Int and is Text "a"``). For a list or map the message names the path to the first part that does not fit: `E1210 xs should be List<u8> and is List: xs[2] is 300, outside u8 (0 to 255)`, `m.users[0].age is Text "old", not u8`. The path starts at the name the value was given (`xs`, `m`, `Pixel.shades`), or at `value` for a place with no name of its own (a result, `json.parse<T>`) |
 
 **Modules and interfaces** (medium)
 
@@ -1024,11 +1024,22 @@ type system are written; each rule has programs in `tests/corpus` and
     program runs (`s.scaled(k)` with `s` an `Any`, a bounded `T`) goes
     through the function's door. An `impl` with type parameters keeps its
     guards.
+  - **What goes in is tested before it is there.** A value that is not
+    proven and goes into something with a written type is tested in front of
+    the write: into a name (`n = v`), an item, a key, a field, or by `push`,
+    `insert`, `set`, `extend` and `inc`. By `op=` it is the result that counts:
+    `n /= 2` leaves an `Int` in an `Int` only where it divides exactly (of
+    `xs += ys` with two lists, `ys` is what goes in). The
+    error is on the line of the write and names the place (`E1210 what goes
+    into `xs` should be Int and is Text "a"`), and one that is caught leaves
+    what was there. What goes into a list whose type nobody wrote
+    (`roll xs = [1]`) is not tested.
   - **When every check stays.** A typed list can come to hold what its type
-    does not say in two ways the checker cannot follow: a write through an
+    does not say in a way the checker cannot follow: by a write through an
     `Any` or into a list or map of `Any` (`a.push("x")` where `a` is the
-    typed list seen as an `Any`), and a value it cannot prove put into a
-    typed list, map or field (`xs.push(parsed.n)`, `x into xs`). A list or a
+    typed list seen as an `Any`). The same goes for what no test can tell (a
+    function, a set), for `x into xs`, and for a value that is not proven and
+    goes into a list whose type nobody wrote. A list or a
     map that the code has just made and given to nobody yet is written into
     freely (`roll out = []`, then `out.push(x)` in a loop, then `snuff out`):
     no other name says what it holds. A write
@@ -1050,7 +1061,8 @@ type system are written; each rule has programs in `tests/corpus` and
   The reasons, what was weighed and the measurements are in
   [ADR 0003](decisions/0003-checks-at-boundaries.md) and, for generic code,
   other files and lists nobody typed, in
-  [ADR 0004](decisions/0004-generic-code-is-proven-too.md).
+  [ADR 0004](decisions/0004-generic-code-is-proven-too.md), for what is
+  written into something typed in [ADR 0005](decisions/0005-what-goes-in-is-tested-in-front.md).
 - **Every path returns.** A function whose result is not `T?`, `Null` or `Any`
   must `snuff` (or `cough`, or end in a loop that never ends) on every path.
   A path that falls off the end is `E1217` at the closing `}`, with a note on

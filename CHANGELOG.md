@@ -8,6 +8,42 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What goes into something typed is tested right there, and nothing else keeps a
+  check for it** (otmof-ops/cig-script#388, decision record 0005). One value that
+  the checker couldn't prove, put into a typed list, map or field, kept every check
+  of the whole program: `times.push(time.mono_ns() - begin)` was enough. Ten
+  programs of the everyday kind, compiled, took 4.39 times what their
+  untyped twins in CigScript do, and one of them 1,362 times. They take 0.96
+  times that now.
+  **This is a new error for a program whose typed list held a wrong value.**
+  `xs.push(v)` with a text in `v` and an `xs: List<Int>` stops at that line with
+  ``E1210 what goes into `xs` should be Int and is Text "a"``. Before, it stopped
+  where the value was read as an `Int`, or not at all. A list whose type nobody
+  wrote (`roll xs = [1]`) takes anything, as before.
+- **Three ways past a type are closed** (decision record 0005). Each gave a wrong
+  value that went on as an `Int` with no error.
+  - `n += 1.5` and `n /= 2` left a float in a name, an item, a key or a field that is
+    an `Int`. What comes out is tested now.
+  - A typed name was tested behind the write, so an error that somebody caught left
+    the wrong value in it (`try { n = v } ashtray e {}`). The name keeps what it had.
+  - One value of a type parameter divided by another was believed to be one as well.
+    `pull over<T: Div>(a: T, b: T) -> T { snuff a / b }` gives 2.5 for `over(5, 2)`,
+    and `stick n: Int = over(5, 2)` stops there now.
+- **More of what cig's built-ins give is proven:** `time.mono_ns`, `time.now_ms` and
+  the other clocks, the functions of `path`, `range`, `count`, `text.find`,
+  `text.template` and `csv.stringify`; an item of a list written out right there, and
+  the copy of a record. In a file with a record in it, a text or a number is shown
+  without asking whether it is one.
+- **A list of lists is sorted by its items.** The pin moves to a cig that puts lists
+  and maps in order item by item, as `<` on two lists does here. Before, they went by
+  the way they print, so `[[10], [9]].sort()` left 10 in front of 9, and a key of two
+  parts (`xs.sort_by(pack(p: Person) => [p.city, -p.age])`) gave a wrong order. A NaN goes
+  behind every other number now. A list with NaNs in it could crash cig. The same cig
+  makes a list or a map in one block of memory, writes what a program says in blocks
+  where it says a lot, and loses no time on a `try` in which nothing is raised. It finds
+  a pattern in a fiftieth of the time and a word in a large map in two thirds, takes the
+  first item off a list without moving the others, and gives the right value where a
+  `finally` drops a `snuff` of its own.
 - **The pin moves to the cig whose native code may read a list, a map and a
   count where it lies, and calls by itself** (cig-script's decision records 0028
   to 0031). What the two repositories of the compiler are built with has to be

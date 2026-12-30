@@ -7,6 +7,7 @@
 - Date: 2026-12-26
 - Issue: otmof-ops/cig-compile#34 ("Declared types"), otmof-ops/cig-script#339 (step C3); rests on otmof-ops/cigar-script#22
 - Taken further by [0004](0004-generic-code-is-proven-too.md): generic code, calls into another file (4), writes into a list of `Any` (6), and values that have no end (8)
+- Amended by [0005](0005-what-goes-in-is-tested-in-front.md): a value that isn't proven is tested where it goes in (6)
 
 ## Context
 
@@ -69,11 +70,12 @@ held here.
    `len`, and the modules `json` and `fs`), a file's own changes what a
    message says or what `measure` gives, and no check's answer.
 6. **A program that writes where the checker cannot follow keeps every
-   check.** A typed list can come to hold what its type does not say in two
-   ways: a write through an `Any`, or into a list or map of `Any`, that is
-   another name for it; and a value that is not proven put into a typed
-   list, map or field. A program that does either, or uses a mild module,
-   is lowered with every check where it was before this record.
+   check.** A typed list can come to hold what its type does not say by a
+   write through an `Any`, or into a list or map of `Any`, that is another
+   name for it. A program that does that, or uses a mild module, is lowered
+   with every check where it was before this record. (There was a second way
+   until 2026-12-30: a value that is not proven, put into a typed list, map
+   or field. It is tested right there now, 0005.)
 7. **The audit.** The lowering can also keep every check it leaves out, as a
    check that coughs `E1299 a check that was left out would have failed`.
    The tests run every program of the suites, and random well-typed

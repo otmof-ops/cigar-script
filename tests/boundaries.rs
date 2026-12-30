@@ -446,7 +446,7 @@ const STOPPED_AT_A_BOUNDARY: &[(&str, &str, &str)] = &[
     ),
     (
         "a value that is not proven pushed, then a typed call",
-        "E1210 at: xs should be List<Int>",
+        "E1210 what goes into `xs` should be Int and is Text",
         "pull at(xs: List<Int>, i: Int) -> Int { snuff xs[i] }\n\
          roll xs: List<Int> = [1]\nxs.push(loose(\"x\"))\nexhale at(xs, 1)\n",
     ),
@@ -1170,20 +1170,169 @@ fn a_program_that_writes_through_an_any_keeps_every_check() {
     let (code, _, err) = run(src);
     assert_ne!(code, 0);
     assert!(err.contains("E1210 at: xs should be List<Int>"), "{err}");
-    // So does one that puts a value it cannot prove into a typed list.
-    let text = lowered(
-        "strength medium\n\
-         pull loose(v: Any) -> Any { snuff v }\n\
-         pull at(xs: List<Int>, i: Int) -> Int { snuff xs[i] }\n\
-         roll xs: List<Int> = [1]\n\
-         xs.push(loose(2))\n\
-         exhale at(xs, 1)\n",
-    );
+    // So does one that puts a value it cannot prove into a list whose type nobody
+    // wrote: no test of it is asked for there.
+    let pushed = |list: &str| {
+        lowered(&format!(
+            "strength medium\n\
+             pull loose(v: Any) -> Any {{ snuff v }}\n\
+             pull at(xs: List<Int>, i: Int) -> Int {{ snuff xs[i] }}\n\
+             {list} = [1]\n\
+             xs.push(loose(2))\n\
+             exhale at(xs, 1)\n"
+        ))
+    };
+    let text = pushed("roll xs");
     assert!(
-        head(own(&text), "at").contains("_cg_fits(xs,"),
+        head(own(&text), "at").contains("_cg_fits(xs,") && !own(&text).contains("goes into"),
         "{}",
         own(&text)
     );
+    // Where somebody did, it is tested in front of the write, and nothing else is.
+    let text = pushed("roll xs: List<Int>");
+    assert!(
+        !head(own(&text), "at").contains("_cg_fits(xs,")
+            && own(&text).contains("if not (type_of(__cg_t1) == \"int\")"),
+        "{}",
+        own(&text)
+    );
+}
+
+/// What goes into something typed is tested before it is there (decision 0005), by every way
+/// there is. An error that is caught leaves what was there, and what is worked out is worked
+/// out in cig's order. `TRY(x)` stands for `x` in a `try` that prints `no`.
+const GOES_IN: &[(&str, &str, &str)] = &[
+    ("a name", "roll n: Int = 5\nTRY(n = any)\nexhale n", "no 5"),
+    ("a name, a float added", "roll n: Int = 5\nTRY(n += half)\nTRY(n += 1.5)\nexhale n", "no no 5"),
+    ("a name, a whole number added", "roll n: Int = 5\nn += 2\nn *= 3\nn -= 1\nexhale n", "20"),
+    ("a name, divided", "roll n: Int = 6\nTRY(n /= 2)\nTRY(n /= 2)\nexhale n", "no 3"),
+    ("a float takes any number", "roll f: Float = 1.5\nf += 2\nf /= 7\nTRY(f *= any)\nexhale f", "no 0.5"),
+    ("a whole number in a float, times a text", "roll f: Float = 2\nTRY(f *= any)\nf *= half\nroll fs: List<Float> = [2]\nTRY(fs[0] *= any)\nexhale f, fs[0]", "no no 5.0 2"),
+    ("a number of a type parameter, divided", "pull over<T: Div>(a: T, b: T) -> T { roll x: T = a\nx /= b\nsnuff x }\nTRY(stick n: Int = over(5, 2))\nstick m: Int = over(6, 2)\nexhale m", "no 3"),
+    ("the same given back", "pull over<T: Div>(a: T, b: T) -> T { snuff a / b }\nTRY(stick n: Int = over(5, 2))\nstick m: Int = over(6, 2)\nexhale m", "no 3"),
+    ("a text takes a text", "roll t: Text = \"a\"\nt += \"b\"\nTRY(t += half)\nexhale t", "no ab"),
+    ("an optional name", "roll n: Int? = null\nTRY(n = any)\nexhale n\nn = 3\nexhale n", "no null 3"),
+    ("null where it may be", "stick none: Any = null\nroll n: Int? = 5\nn = none\nroll xs: List<Int?> = []\nxs.push(none)\nrecord P { q: Int? }\nroll p = P { q: 1 }\np.q = none\nexhale n, xs.len(), p.q", "null 1 null"),
+    ("a map's value or what is given for none", "roll m: Map<Int> = {a: 1}\nroll xs: List<Int> = []\nxs.push(m.get(\"a\", any))\nTRY(xs.push(m.get(\"b\", any)))\nexhale xs.len()", "no 1"),
+    ("a name, by a function", "roll n: Int = 5\npull f(v: Any) { n = v }\nTRY(f(any))\nf(6)\nexhale n", "no 6"),
+    ("a name, by a pack", "roll n: Int = 5\nstick f = pack(v) { n += v }\nTRY(f(half))\nf(1)\nexhale n", "no 6"),
+    ("a parameter", "pull f(n: Int, v: Any) -> Int { TRY(n = v)\nsnuff n }\nexhale f(4, any), f(4, 9)", "no 4 9"),
+    ("a name that `finally` reads", "roll n: Int = 5\npull f() { try { n = any } finally { exhale n } }\nTRY(f())\nexhale n", "5 no 5"),
+    ("an item", "roll xs: List<Int> = [5]\nTRY(xs[0] = any)\nTRY(xs[0] += half)\nTRY(xs[0] /= 2)\nxs[0] += 1\nTRY(xs[0] /= 2)\nexhale xs[0]", "no no no 3"),
+    ("an item by a call", "roll xs: List<Int> = [5]\npull at() -> Int { snuff 0 }\nTRY(xs[at()] = any)\nTRY(xs[at()] += half)\nexhale xs[0]", "no no 5"),
+    ("a key", "roll m: Map<Int> = {a: 5}\nstick k = \"a\"\nTRY(m[k] = any)\nTRY(m.a += half)\nTRY(m[\"b\"] = any)\nm.a -= 1\nexhale m.a, m.len()", "no no no 4 1"),
+    ("a field", "record P { n: Int, xs: List<Int> }\nroll p = P { n: 5, xs: [1] }\nTRY(p.n = any)\nTRY(p.n /= 2)\nTRY(p.xs.push(any))\nTRY(p.xs[0] /= 2)\nexhale p.n, p.xs.len(), p.xs[0]", "no no no no 5 1 1"),
+    ("far down", "record P { xs: List<Int> }\nroll m: Map<P> = {a: P { xs: [1] }}\nTRY(m.a.xs[0] = any)\nTRY(m[\"a\"].xs.push(any))\nm.a.xs.push(2)\nexhale m.a.xs.len()", "no no 2"),
+    ("a row of a loop", "roll rows: List<List<Int>> = [[1], [2]]\nfor row in rows { TRY(row.push(any))\nrow.push(3) }\nexhale rows[1].len()", "no no 2"),
+    ("push", "roll xs: List<Int> = [1]\nTRY(xs.push(any))\nTRY(xs.push(2, any))\nxs.push(half ?? 1)", "no no error"),
+    ("insert, set, extend", "roll xs: List<Int> = [1]\nroll m: Map<Int> = {}\nTRY(xs.insert(0, any))\nTRY(m.set(\"k\", any))\nTRY(xs.extend([any]))\nexhale xs.len(), m.len()", "no no no 1 0"),
+    ("push in an expression", "roll xs: List<Int> = [1]\nTRY(exhale xs.push(any).len())\nexhale xs.push(2).len()", "no 2"),
+    ("push in a pack", "roll xs: List<Int> = [1]\nstick add = pack(v) => xs.push(v)\nTRY(add(any))\nadd(2)\nexhale xs.len()", "no 2"),
+    ("the receiver is worked out first", "roll xs: List<Int> = [1]\nstick first = xs\npull other() { xs = [7]\nsnuff 5 }\nxs.push(other())\nexhale first.len(), xs.len()", "2 1"),
+    ("then what stands in front", "roll xs: List<Int> = [1, 2]\nroll i: Int = 0\npull next() { i += 1\nsnuff 5 }\nxs.insert(i, next())\nexhale xs[0], xs[1]", "5 1"),
+    ("the receiver first, and then a value that is tested", "roll xs: List<Int> = [1]\nstick first = xs\npull other() -> Any { xs = [7]\nsnuff 5 }\nxs.push(other())\nexhale first.len(), xs.len()", "2 1"),
+    ("a receiver that says so, and a value that is tested", "record P { xs: List<Int> }\nstick p = P { xs: [1] }\npull of() -> P { exhale \"list\"\nsnuff p }\npull value() -> Any { exhale \"value\"\nsnuff 5 }\nof().xs.push(value())\nexhale p.xs.len()", "list value 2"),
+    ("what stands in front, and a value that is tested", "roll xs: List<Int> = [1, 2]\nroll i: Int = 0\npull next() -> Any { i += 1\nsnuff 5 }\nxs.insert(i, next())\nexhale xs[0], xs[1]", "5 1"),
+    ("an assignment's value first, and it is tested", "roll xs: List<Int> = [1, 2]\nroll i: Int = 0\npull next() -> Any { i += 1\nsnuff 5 }\nxs[i] = next()\npull at() -> Int { exhale \"at\"\nsnuff 0 }\npull value() -> Any { exhale \"value\"\nsnuff 6 }\nxs[at()] = value()\nexhale xs[0], xs[1]", "value at 6 5"),
+    ("of an assignment the value is first", "roll xs: List<Int> = [1]\npull at() -> Int { exhale \"at\"\nsnuff 0 }\npull value() { exhale \"value\"\nsnuff 5 }\nxs[at()] = value()\nexhale xs[0]", "value at 5"),
+    ("nobody wrote a type", "roll xs = [1]\nxs.push(any)\nfor row in [[1]] { row.push(any)\nexhale row.len() }\nexhale xs.len()", "2 2"),
+    ("what a built-in gives", "roll xs: List<Int> = []\nstick begin = time.mono_ns()\nxs.push(time.mono_ns() - begin)\nxs.push(\"abc\".count(\"b\"))\nxs.extend(range(0, 3))\nexhale xs.len()", "5"),
+    ("a list added to one", "roll xs: List<Int> = [1]\nTRY(xs += [2, any])\nxs += [2]\nroll m: Map<List<Int>> = {a: [1]}\nTRY(m.a += [any])\nm.a += xs\nexhale xs.len(), m.a.len()", "no no 2 3"),
+    ("a line break in front of the value", "stick seven: Any = 7\nroll n: Int = 0\nn =\n  seven\nn +=\n  seven\nroll xs: List<Int> = []\nxs.push(\n  seven\n)\nxs.insert(0,\n  n)\nexhale n, xs.len()", "14 2"),
+    ("a number of a type parameter", "pull total<T: Add>(xs: List<T>, start: T) -> T { roll acc: T = start\nfor x in xs { acc += x }\nsnuff acc }\nexhale total([1, 2], 0), total([1.5], 0.0)", "3 1.5"),
+    ("an item written out", "roll xs: List<Text> = []\nxs.push([\"a\", \"b\"][1])\nTRY(xs.push([\"a\", 1][1]))\nexhale xs", "no [\"b\"]"),
+    ("a map's own function", "roll own: Map<Any> = {len: pack() => \"text\"}\nroll xs: List<Int> = []\nTRY(xs.push(own.len()))\nTRY(xs.push([own.len()][0]))\nTRY(xs += [own.len()])\nexhale xs.len()", "no no no 0"),
+    ("a record with a copy of its own", "record P { n: Int, copy: Any }\nroll ps: List<P> = []\nstick p = P { n: 1, copy: pack() => 5 }\nTRY(ps.push(p.copy()))\nps.push(p)\nexhale ps.len()", "no 1"),
+    ("a loop's name that gets another list", "roll rows: List<List<Int>> = [[1]]\nfor row in rows { row = [2]\nrow.push(any)\nexhale row.len() }\nexhale rows[0].len()", "2 1"),
+    ("a record's copy", "record P { n: Int }\nroll ps: List<P> = [P { n: 1 }]\nroll all: List<P> = []\nfor p in ps { all.push(p.copy()) }\nall[0].n = 2\nexhale ps[0].n, all[0].n", "1 2"),
+];
+
+#[test]
+fn what_goes_in_is_tested_before_it_is_there() {
+    for (what, src, want) in GOES_IN {
+        let mut src = src.to_string();
+        while let Some(at) = src.find("TRY(") {
+            // To the end of its line, or of what the block it stands in closes.
+            let from = at + 4;
+            let mut deep = 1;
+            let of = |c: char| match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            let end = src[from..]
+                .find(|c| {
+                    deep += of(c);
+                    deep == 0
+                })
+                .expect("it closes");
+            let tried = format!(
+                "try {{ {} }} ashtray e {{ exhale \"no\" }}",
+                &src[from..from + end]
+            );
+            src.replace_range(at..from + end + 1, &tried);
+        }
+        // In a program that leaves its proven checks out, and in one that keeps every
+        // check for a write through an `Any`.
+        let through = "roll kept: List<Int> = [1]\nstick through: Any = kept\nthrough.push(1)\n";
+        for keeps in ["", through] {
+            let head = "strength medium\nstick any: Any = \"text\"\nstick half: Any = 2.5\n";
+            let src = format!("{head}{keeps}{src}\n");
+            let a = audit_here(&src, what);
+            assert_eq!((a.refused, a.wrong), (None, None), "{what}");
+            let (code, said) = a.ended.expect("it ends");
+            let printed = a.printed.unwrap_or_default();
+            let mut printed: Vec<&str> = printed.split_whitespace().collect();
+            if code != 0 {
+                assert!(said.contains("E1210 what goes into"), "{what}: {said}");
+                printed.push("error");
+            }
+            assert_eq!(printed.join(" "), *want, "{what}: {src}");
+            let all = check_file_source(Kind::Cigar, &src, None, None).map;
+            let all = all.expect("it checks").keeps_checks;
+            assert!(all || keeps.is_empty(), "{what}: {src}");
+        }
+    }
+}
+
+/// The test stands in the text, in front of the write and with no function around it: one
+/// that is made at each turn of a loop would cost ten times what it tests.
+#[test]
+fn a_test_in_front_of_a_write_is_written_out() {
+    let text = lowered(
+        "strength medium\nrecord P { n: Int }\nstick any: Any = 1\nroll xs: List<Int> = [0]\n\
+         roll p = P { n: 0 }\nroll n: Int = 0\nfor i in 0..3 {\n  xs.push(any)\n  xs[0] = any\n  \
+         p.n = any\n  n += any\n}\nexhale xs.len(), p.n, n\n",
+    );
+    let own = own(&text);
+    assert!(!own.contains("pull __cg_l"), "{own}");
+    assert_eq!(own.matches("if not (type_of(__cg_t").count(), 4, "{own}");
+    // And nothing that is proven is tested.
+    let text = lowered(
+        "strength medium\nroll xs: List<Int> = []\nstick begin = time.mono_ns()\n\
+         for i in 0..3 { xs.push(time.mono_ns() - begin); xs[i] += i }\nexhale xs.len()\n",
+    );
+    assert!(!own_has_a_test(&text), "{text}");
+    // Of a list that is added to another one, what is added is tested and not the sum: a
+    // loop would walk all of it at each turn.
+    let text = lowered(
+        "strength medium\nstick any: Any = 1\nroll xs: List<Int> = []\n\
+         for i in 0..3 { xs += [any] }\nexhale xs.len()\n",
+    );
+    assert!(
+        own_has_a_test(&text) && text.contains("; xs += __cg_t"),
+        "{text}"
+    );
+    // Nor does generic code keep every check for a sum of its own type.
+    let text = lowered(
+        "strength medium\npull total<T: Add>(xs: List<T>, start: T) -> T {\n  roll acc: T = start\n  \
+         for x in xs { acc += x }\n  snuff acc\n}\nexhale total([1, 2], 0)\n",
+    );
+    assert!(!own_has_a_test(&text), "{text}");
+}
+
+fn own_has_a_test(text: &str) -> bool {
+    own(text).contains("_cg_why(")
 }
 
 /// A program in a folder of its own, with one module: the lowered text of
@@ -1422,7 +1571,7 @@ fn no_way_around_a_type_is_believed() {
             "what cig calls a function with, out of a list of anything",
             "roll out: List<Int> = []\nstick xs: List<Any> = [1, any]\n\
              xs.each(pack(x) { out.push(x) })\nstick n: Int = out[1]\nexhale n\n",
-            "n should be Int and is Text",
+            "what goes into `out` should be Int and is Text",
         ),
         (
             "a list of what a function gives, by cig's own method",
@@ -1467,7 +1616,7 @@ fn no_way_around_a_type_is_believed() {
         (
             "many at once",
             "roll xs: List<Int> = [1]\nroll more: Any = [\"text\"]\nxs.extend(more)\nstick n: Int = xs[1]\nexhale n\n",
-            "n should be Int and is Text",
+            "what goes into `xs` should be List<Int> and is List: value[0] is Text",
         ),
         (
             "something else in a list of lists that nobody else has",

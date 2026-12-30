@@ -58,9 +58,13 @@ pub pull depth(t: Tree) -> Int { match t { leaf => { snuff 0 } node(l, v, r) => 
 "#;
 
 /// And what holds something after its call is over: `last` a function, `seen` a
-/// list.
+/// list, `count` a number, `rows` a map of records with a list each.
 const OWN: &str = r#"roll last: Any = null
 roll seen: List<Int> = []
+roll count: Int = 1
+roll rows: Map<Bag<Int>> = {first: Bag { items: [1, 2], n: 2 }}
+pull counted(v: Any) { count = v }
+pull added(v: Any) { count += v }
 pull swapped(f: (Int) -> Int) -> Int { stick n: Int = f(1); if last != null { f = last; stick m: Int = f(n); snuff m }; snuff n }
 pull keep(f: (Int) -> Int) { last = f }
 pull remember(xs: List<Int>) -> Int { seen = xs; snuff xs.len() }
@@ -130,7 +134,20 @@ impl Slip<'_> {
     /// Something the checker takes for a number: mostly one, now and then what
     /// an `Any` holds.
     fn number(&mut self) -> String {
-        match self.r.below(6) {
+        match self.r.below(8) {
+            // What a built-in gives, and what is picked out of something.
+            6 => [
+                "\"ab\".find(\"b\")",
+                "int(\"3\")",
+                "[1, 2][0]",
+                "[1, \"t\"][1]",
+                "7 / 2",
+            ][self.r.below(5)]
+            .into(),
+            7 => match self.pick(Is::Any) {
+                Some(a) => format!("({a} ?? 3)"),
+                None => "6".into(),
+            },
             0 | 1 => self.r.below(9).to_string(),
             2 | 3 => match self.pick(Is::Int) {
                 Some(n) => format!("{n} + 1"),
@@ -176,7 +193,59 @@ impl Slip<'_> {
         }
     }
 
+    /// `line`, and an error of it is caught: whoever reads on finds what was there.
+    fn caught(&mut self, line: &str) {
+        match self.r.chance(1, 2) {
+            true => self.line(&format!(
+                "try {{ {line} }} ashtray e {{ exhale \"caught\" }}"
+            )),
+            false => self.line(line),
+        }
+    }
+
+    /// Something typed gets another value, by `=`, by `op=` or by a method.
+    fn set(&mut self) {
+        let sign = ["", "+", "-", "*", "/"][self.r.below(5)];
+        let by = match self.r.below(3) {
+            0 if !sign.is_empty() => ["2", "1.5", "3"][self.r.below(3)].to_string(),
+            _ => self.number(),
+        };
+        let line = match self.r.below(8) {
+            0 => self.pick(Is::Int).map(|n| format!("{n} {sign}= {by}")),
+            1 => self
+                .pick(Is::Ints)
+                .map(|xs| format!("if {xs}.len() > 0 {{ {xs}[0] {sign}= {by} }}")),
+            2 => self
+                .pick(Is::Ints)
+                .map(|xs| format!("if {xs}.len() < 9 {{ {xs}.insert(0, {by}) }}")),
+            3 => self
+                .pick(Is::Counts)
+                .map(|m| format!("if {m}.has(\"a\") {{ {m}[\"a\"] {sign}= {by} }}")),
+            4 => self.pick(Is::Pair).map(|p| format!("{p}.a {sign}= {by}")),
+            5 => Some(format!("rows.first.items[0] {sign}= {by}")),
+            6 => Some(format!(
+                "if rows.first.items.len() < 9 {{ rows[\"first\"].items.push({by}) }}"
+            )),
+            _ => {
+                let to = ["counted", "added"][self.r.below(2)];
+                Some(format!("{to}({by})"))
+            }
+        };
+        if let Some(line) = line {
+            self.caught(&line);
+        }
+        let look = match self.r.below(3) {
+            0 => "if true { stick i: Int = count; exhale i }",
+            1 => "for it in rows.first.items { stick i: Int = it; exhale i }",
+            _ => return,
+        };
+        self.line(look);
+    }
+
     fn statement(&mut self, nest: usize) {
+        if !self.careful && self.r.chance(1, 5) {
+            return self.set();
+        }
         match self.r.below(33) {
             0 | 1 => {
                 let v = self.anything();

@@ -1009,6 +1009,41 @@ fn any_within(t: &Ty) -> bool {
     }
 }
 
+/// A name, a field or an item, as a message names it.
+fn path(e: &Expr) -> Option<String> {
+    Some(match &e.kind {
+        ExprKind::Ident(n) if !n.contains("__cg_") => n.clone(),
+        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Member { object, name, .. } => format!("{}.{name}", path(object)?),
+        ExprKind::Index { object, index } => {
+            let at = path(index).unwrap_or_else(|| "..".to_string());
+            format!("{}[{at}]", path(object)?)
+        }
+        _ => return None,
+    })
+}
+
+/// How a value goes into a place that holds something, and what is tested of it then.
+#[derive(Clone, Copy)]
+enum By {
+    /// `x = v`: `v`.
+    Set,
+    /// `x += v`: the sum.
+    Result(BinOp),
+    /// `xs += ys` of two lists: `ys`. The list it goes into may be long.
+    Operand(BinOp),
+}
+
+impl By {
+    fn of(op: Option<BinOp>, held: &Ty) -> By {
+        match op {
+            None => By::Set,
+            Some(op @ BinOp::Add) if matches!(strip_opt(held), Ty::List(_)) => By::Operand(op),
+            Some(op) => By::Result(op),
+        }
+    }
+}
+
 /// Does `t` name a type parameter? No test at run time tells one.
 fn names_a_parameter(t: &Ty) -> bool {
     match t {
@@ -1243,6 +1278,11 @@ struct Var {
     /// Written by the programmer (a binding in `Program::bindings`, a typed
     /// parameter): assignments are checked against it.
     annotated: bool,
+    /// Somebody wrote its type: on the name, or on what it is a part of (`for
+    /// row in rows` over a `rows: List<List<Int>>`). What goes into it is held to
+    /// that. What goes into a list whose type the checker only found is not:
+    /// nobody asked for a `List<Int>`.
+    said: bool,
     /// What a `stick` folds to when the checker can see its whole value
     /// (`stick n = 250`, `stick m = n + 10`): the number it always is.
     konst: Option<i64>,
@@ -1281,6 +1321,43 @@ fn unread<'g>(t: &Ty, gens: &'g [String]) -> Option<&'g String> {
         Ty::Param(p) => gens.iter().find(|g| **g == p),
         _ => None,
     }
+}
+
+/// Where a value is written.
+struct To {
+    /// The text of it, where that says the same behind the value as in front of it
+    /// ([`Ck::plain_text`]).
+    text: Option<String>,
+    /// Somebody wrote the type of what it is in ([`Var::said`]).
+    said: bool,
+    /// As a message names it.
+    shown: String,
+    /// Where the statement starts.
+    at: usize,
+    /// `op=`, and which.
+    by: Option<BinOp>,
+}
+
+/// Which program a test in front of a write is for.
+#[derive(Clone, Copy)]
+enum Test {
+    /// One that runs, whether or not the program leaves its proven checks out.
+    Real,
+    /// The audit: the value is proven, and the test must not fail.
+    Audit,
+}
+
+/// What a method puts its arguments into.
+struct Into {
+    /// As a message says it: `` `xs` ``.
+    shown: String,
+    /// Somebody wrote its type ([`Var::said`]).
+    said: bool,
+    /// Its text, where the call is a statement of its own and the text says the
+    /// same wherever it stands in that statement: a name, a field, an item.
+    text: Option<String>,
+    /// Is that text a name and no more?
+    name: bool,
 }
 
 /// The names a block's own statements bring.
@@ -1327,6 +1404,12 @@ struct Ck<'a> {
     guarded: Option<(usize, usize)>,
     /// The end of the statement being checked.
     stmt_end: Option<usize>,
+    /// The expression that is a statement of its own (`xs.push(v)`): where it
+    /// starts and ends.
+    alone_at: Option<(usize, usize)>,
+    /// The method being called puts what it is given into what it is called on:
+    /// that, and whether somebody wrote its type.
+    into: Option<Into>,
     /// Helpers declared in place so far.
     locals: usize,
     /// The argument types of the last call `apply` checked.
@@ -1533,6 +1616,8 @@ impl<'a> Ck<'a> {
             burn_depth: 0,
             guarded: None,
             stmt_end: None,
+            alone_at: None,
+            into: None,
             locals: 0,
             last_args: Vec::new(),
             last_binds: HashMap::new(),
@@ -1686,6 +1771,334 @@ impl<'a> Ck<'a> {
         true
     }
 
+    /// Did somebody write the type of what is at `e`, a list or a map that
+    /// something goes into? A name's is written with it, a field's with its record,
+    /// what a function gives with the function, and an item's is that of what it is
+    /// in. Of any other the checker has only found the type, and nothing is asked of
+    /// what goes in there that nobody asked for.
+    fn said(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(n) => !self.unsure(n) && self.find_var(n).is_some_and(|v| v.said),
+            ExprKind::Index { object, .. } => self.said(object),
+            ExprKind::Member { object, .. } => {
+                matches!(self.path_ty(object), Some(Ty::Record(..))) || self.said(object)
+            }
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(f) if self.find_var(f).is_none() && !self.unsure(f) => self
+                    .fn_named(f)
+                    .is_some_and(|s| s.ret.is_some() && s.generics.is_empty()),
+                _ => false,
+            },
+            ExprKind::Method { .. } => {
+                use fixed::Gives::*;
+                self.fixed_of(e).is_some_and(|(row, on, _)| {
+                    let its = matches!(
+                        row.gives,
+                        ItsItems | ItsValues | AnItem | AnItemOrNull | AValueOrNull
+                    );
+                    its && on.is_some_and(|on| self.said(on))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The text of `e`, where that says the same wherever it stands in its
+    /// statement and nothing the types decide is written into it: a name, a field, an
+    /// item or a key told by one of these, a number or a text.
+    fn plain_text(&self, e: &Expr) -> Option<&'a str> {
+        let text = self.text_at(e.span);
+        (self.is_plain(e) && !text.is_empty() && !text.contains('\n')).then_some(text)
+    }
+
+    fn is_plain(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(n) => self.find_var(n).is_some(),
+            ExprKind::Int(_) => true,
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr,
+            } => matches!(expr.kind, ExprKind::Int(_)),
+            ExprKind::Str(parts) => !parts.iter().any(|p| matches!(p, StrPiece::Expr(_))),
+            ExprKind::Member {
+                object,
+                safe: false,
+                ..
+            } => {
+                let of = self.path_ty(object);
+                matches!(of, Some(Ty::Record(..) | Ty::Map(_))) && self.is_plain(object)
+            }
+            ExprKind::Index { object, index } => {
+                let of = self.path_ty(object);
+                matches!(of, Some(Ty::List(_) | Ty::Map(_)))
+                    && self.is_plain(object)
+                    && self.is_plain(index)
+            }
+            _ => false,
+        }
+    }
+
+    /// Can working out `e` run a function of the file's, which could give a name
+    /// another value?
+    fn may_run_the_files(&self, e: &Expr) -> bool {
+        let mut may = false;
+        lint::walk_expr(e, &mut |_| {}, &mut |x| match &x.kind {
+            ExprKind::Call { callee, .. } => {
+                may |= !matches!(&callee.kind, ExprKind::Ident(f) if self.is_cigs(f));
+            }
+            ExprKind::Method { receiver, .. } => {
+                may |= !matches!(&receiver.kind, ExprKind::Ident(m)
+                    if self.is_cigs(m) && stdlib::is_module(m));
+            }
+            ExprKind::Pipe { .. } | ExprKind::Lambda { .. } => may = true,
+            _ => {}
+        });
+        may
+    }
+
+    /// What goes into `e`, as a message names it.
+    fn shown_into(&self, e: &Expr) -> String {
+        match path(e) {
+            Some(p) => format!("what goes into `{p}`"),
+            None => "what goes in".to_string(),
+        }
+    }
+
+    /// These edits go into a program that leaves its proven checks out, and into one
+    /// that keeps every check, so that both stop at the same line. `by` makes them of
+    /// the test as each of the two has it: of the whole value, or of a record by its
+    /// name.
+    fn tested(
+        &mut self,
+        (var, want, what): (&str, &Ty, &str),
+        by: impl Fn(String) -> Vec<Resolution>,
+    ) {
+        let whole = by(self.whole_guard(var, want, what));
+        self.audit.extend(whole.iter().cloned());
+        self.elide.extend(whole);
+        let named = crate::lower::guard_with(var, want, what, self.quick);
+        self.kept.extend(by(named));
+    }
+
+    /// `value` goes into `to`, by the statement that starts at `at`, and is tested
+    /// before it is there: `to = v` is `stick t = v; <test of t>; to = t`, and `to += v`
+    /// tests the sum. The value is worked out first and then where it goes, as cig does
+    /// it. An error leaves what was there, for whoever catches it and reads on.
+    /// `false` where the statement is not one that can be written so.
+    fn test_then_set(
+        &mut self,
+        (to, by): (&str, By),
+        (want, what): (&Ty, &str),
+        at: usize,
+        value: &Expr,
+        how: Test,
+    ) -> bool {
+        let sign = match by {
+            By::Set => "=".to_string(),
+            By::Result(op) | By::Operand(op) => format!("{}=", op.symbol()),
+        };
+        // Up to the sign. What stands behind it stays, a line break too.
+        let head = self.text.get(at..value.span.start).unwrap_or("");
+        let rest = head
+            .strip_prefix(to)
+            .and_then(|r| r.trim_start_matches(' ').strip_prefix(sign.as_str()));
+        let Some(rest) = rest.filter(|r| r.trim().is_empty()) else {
+            return false;
+        };
+        let signed = at + head.len() - rest.len();
+        self.locals += 1;
+        let (t, v) = (
+            format!("__cg_t{}", self.locals),
+            format!("__cg_a{}", self.locals),
+        );
+        let edits = |guard: String| {
+            let (first, then) = match by {
+                By::Set => (&t, format!("; {guard}; {to} = {t}")),
+                By::Operand(_) => (&t, format!("; {guard}; {to} {sign} {t}")),
+                By::Result(op) => {
+                    let result = format!("stick {t} = {to} {} {v}", op.symbol());
+                    (&v, format!("; {result}; {guard}; {to} = {t}"))
+                }
+            };
+            vec![
+                Resolution::Rename {
+                    start: at,
+                    end: signed,
+                    text: format!("stick {first} ="),
+                },
+                Resolution::Insert {
+                    at: value.span.end,
+                    text: then,
+                },
+            ]
+        };
+        match how {
+            Test::Real => self.tested((&t, want, what), edits),
+            Test::Audit => {
+                let guard = crate::lower::guard_with(&t, want, what, self.quick);
+                let guard = guard.replace("_cg_why(", "_cg_left_out(");
+                self.audit.extend(edits(guard));
+            }
+        }
+        true
+    }
+
+    /// The same for the last argument of a method that puts it into what it is called
+    /// on, where the call is a statement: `xs.push(v)` is `stick t = v; <test of t>;
+    /// xs.push(t)`. What stands in front of it is worked out before it, as cig does.
+    fn test_then_call(
+        &mut self,
+        into: &Into,
+        args: &[Expr],
+        call: Span,
+        (want, what): (&Ty, &str),
+    ) -> bool {
+        let (Some(on), Some((value, before))) = (into.text.as_deref(), args.split_last()) else {
+            return false;
+        };
+        let texts: Option<Vec<&str>> = before.iter().map(|a| self.plain_text(a)).collect();
+        let Some(texts) = texts else {
+            return false;
+        };
+        // Up to what opens in front of the value, or parts it from the one before. What
+        // stands behind that stays, a line break too.
+        let head = self.text.get(call.start..value.span.start).unwrap_or("");
+        let head = head.trim_end();
+        let name = head
+            .strip_prefix(on)
+            .and_then(|r| r.trim_start().strip_prefix('.'))
+            .and_then(|r| r.split_once('('));
+        let Some((name, rest)) = name else {
+            return false;
+        };
+        let given: Vec<&str> = rest.split(',').map(str::trim).collect();
+        let as_written = given
+            .split_last()
+            .is_some_and(|(last, given)| last.is_empty() && given.iter().eq(texts.iter()));
+        if head.contains('\n') || !as_written {
+            return false;
+        }
+        self.locals += 1;
+        let k = self.locals;
+        let t = format!("__cg_t{k}");
+        // A name is the same list before and after the value is worked out, unless a
+        // function of the file's runs meanwhile.
+        let (mut first, mut on, mut each) = (String::new(), on.to_string(), Vec::new());
+        if !into.name || self.may_run_the_files(value) {
+            first = format!("stick __cg_o{k} = {on}; ");
+            on = format!("__cg_o{k}");
+        }
+        for (i, (a, text)) in before.iter().zip(&texts).enumerate() {
+            if matches!(a.kind, ExprKind::Int(_) | ExprKind::Str(_)) {
+                each.push(text.to_string());
+            } else {
+                first.push_str(&format!("stick __cg_a{k}_{i} = {text}; "));
+                each.push(format!("__cg_a{k}_{i}"));
+            }
+        }
+        each.push(t.clone());
+        let (name, open) = (name.trim().to_string(), call.start + head.len());
+        let edits = |guard: String| {
+            vec![
+                Resolution::Rename {
+                    start: call.start,
+                    end: open,
+                    text: format!("{first}stick {t} = "),
+                },
+                Resolution::Insert {
+                    at: value.span.end,
+                    text: format!("; {guard}; {on}.{name}({}", each.join(", ")),
+                },
+            ]
+        };
+        self.tested((&t, want, what), edits);
+        true
+    }
+
+    /// A value that is proven goes into something typed: no test of it is written, and
+    /// the audit holds the proof to that.
+    fn proven_in(&mut self, e: &Expr, want: &Ty, what: &str) {
+        let Some(end) = self.stmt_end.filter(|_| told(want)) else {
+            return;
+        };
+        self.locals += 1;
+        let f = format!("__cg_l{}", self.locals);
+        let guard = crate::lower::guard_with("v", want, what, self.quick);
+        let guard = guard.replace("_cg_why(", "_cg_left_out(");
+        self.audit.push(Resolution::Insert {
+            at: end,
+            text: format!("; pull {f}(v) {{ {guard}; snuff v }}"),
+        });
+        self.audit.push(Resolution::Wrap {
+            start: e.span.start,
+            end: e.span.end,
+            pre: format!("{f}("),
+            post: ")".into(),
+        });
+    }
+
+    /// Is what `op=` leaves in a place that holds a `held` proven to be one, by what
+    /// cig's arithmetic makes of the two? A number with anything is a number, or an
+    /// error of cig's, but for `*`: `2 * "ab"` is a text. A whole number stays one with a
+    /// whole one, but for `/`, which gives a whole number only where it divides exactly. A
+    /// text takes a text alone. (`tests/fixed.rs` asks cig.)
+    fn stays_a(&self, held: &Ty, op: BinOp, value: &Expr, vt: &Ty) -> bool {
+        match (strip_opt(held), op) {
+            (Ty::Float, BinOp::Mul) => self.proven_value(value, vt, &Ty::Float),
+            (Ty::Any | Ty::Float, _) => true,
+            (Ty::Text | Ty::Path, BinOp::Add) => true,
+            // What a `T` is, both are: two of one kind.
+            (t @ (Ty::Int | Ty::Param(_)), BinOp::Add | BinOp::Sub | BinOp::Mul) => {
+                self.proven_value(value, vt, &t)
+            }
+            (l @ Ty::List(_), BinOp::Add) => self.proven_value(value, vt, &l),
+            _ => false,
+        }
+    }
+
+    /// `_cg_show(v)`, which the lowering writes wherever a file with a record in it
+    /// shows something, looks for one in `v`. A value that is proven to be a text, a
+    /// number or a truth value has none: cig shows it by itself. The audit keeps the
+    /// call, so both have to print the same.
+    fn shown_plainly(&mut self, callee: &Expr, v: &Expr, found: &Ty, call: Span) {
+        let plain = |t: &Ty| {
+            matches!(
+                strip_opt(t),
+                Ty::Text | Ty::Path | Ty::Int | Ty::Float | Ty::Bool | Ty::Null | Ty::Sized(_)
+            )
+        };
+        let known = plain(found)
+            || self.num_kind(v).is_some()
+            || self.known_ty(v).is_some_and(|t| plain(&t));
+        let text = |from: usize, to: usize| self.text.get(from..to).unwrap_or("");
+        let around = (
+            text(callee.span.end, v.span.start).trim(),
+            text(v.span.end, call.end).trim(),
+        );
+        let closes = text(call.end.saturating_sub(1), call.end) == ")";
+        if !known || !closes || !self.trusted(v) || around != ("(", ")") {
+            return;
+        }
+        if self.written_as(callee, "str") {
+            // Said by the file: `str(v)`.
+            self.elide.push(Resolution::Rename {
+                start: callee.span.start,
+                end: callee.span.end,
+                text: "str".into(),
+            });
+            return;
+        }
+        // The spaces around `v` stay: an error in it is shown where it was written.
+        let open = callee.span.end + text(callee.span.end, v.span.start).find('(').unwrap_or(0);
+        for (start, end) in [(callee.span.start, open + 1), (call.end - 1, call.end)] {
+            self.elide.push(Resolution::Rename {
+                start,
+                end,
+                text: String::new(),
+            });
+        }
+    }
+
     /// The guard `g` stays where the proven ones are left out. There the test of
     /// a record or an enum is of every part, which its type's own function does.
     fn stays(&mut self, g: &Guard) {
@@ -1742,7 +2155,13 @@ impl<'a> Ck<'a> {
             ExprKind::Ident(n) => self.find_var(n).is_none_or(|v| v.proven) && !self.unsure(n),
             ExprKind::Unary { expr, .. } => self.trusted(expr),
             ExprKind::Binary { op, lhs, rhs } => {
-                matches!(op, BinOp::Range) || (self.trusted(lhs) && self.trusted(rhs))
+                matches!(op, BinOp::Range)
+                    || (self.trusted(lhs) && self.trusted(rhs) && !self.parts_a_t(*op, e))
+            }
+            // An item of a list written out right there. One past its end is an
+            // error, as it is of any list.
+            ExprKind::Index { object, .. } if matches!(object.kind, ExprKind::List(_)) => {
+                self.trusted(object)
             }
             ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
                 self.path_ty(e).is_some() && self.trusted(object)
@@ -1796,6 +2215,15 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// Is `e` one value of a type parameter divided by another? By its type it's one as
+    /// well, and where `T` is an `Int`, 5 / 2 is none.
+    fn parts_a_t(&self, op: BinOp, e: &Expr) -> bool {
+        let found = self.known.of(e.span.start, e.span.end);
+        op == BinOp::Div
+            && self.num_kind(e).is_none()
+            && found.is_none_or(|t| matches!(strip_opt(t), Ty::Param(_)))
+    }
+
     /// Can the value of `receiver` hold a function of its own called `name`?
     /// cig calls that before a map's method.
     fn may_hold(&self, receiver: &Expr, name: &str) -> bool {
@@ -1838,9 +2266,7 @@ impl<'a> Ck<'a> {
             } => {
                 if let ExprKind::Ident(m) = &receiver.kind {
                     if self.is_cigs(m) && stdlib::is_module(m) {
-                        let module = ["math", "text", "hash", "json"]
-                            .into_iter()
-                            .find(|x| x == m)?;
+                        let module = fixed::MODULES.iter().copied().find(|x| x == m)?;
                         return fixed::find(On::Module(module), name, args.len())
                             .map(|r| (r, None, args.as_slice()));
                     }
@@ -1870,7 +2296,7 @@ impl<'a> Ck<'a> {
             return false;
         }
         match row.gives {
-            Int | Number | Text | Bool | Null | Texts => true,
+            Int | Number | Text | Bool | Null | Texts | Ints | TextOrNull => true,
             ItsItems | AnItemOrNull | AnItem | ItsValues | AValueOrNull => on.is_some(),
             HeldOrDefault => on.is_some() && args.last().is_some_and(|a| self.trusted(a)),
             AnArgument => args
@@ -1894,6 +2320,8 @@ impl<'a> Ck<'a> {
             Bool => Ty::Bool,
             Null => Ty::Null,
             Texts => Ty::List(Box::new(Ty::Text)),
+            Ints => Ty::List(Box::new(Ty::Int)),
+            TextOrNull => opt(Ty::Text),
             ItsItems | ItsValues => Ty::List(Box::new(held(self)?)),
             AnItemOrNull | AValueOrNull => opt(held(self)?),
             AnItem => held(self)?,
@@ -1953,6 +2381,10 @@ impl<'a> Ck<'a> {
             ExprKind::Null => Some(Ty::Null),
             ExprKind::List(_) => Some(Ty::List(Box::new(Ty::Any))),
             ExprKind::Map(_) => Some(Ty::Map(Box::new(Ty::Any))),
+            // `str(v)`, as the lowering writes it in a file with a record in it.
+            ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(f) if f == "_cg_show") => {
+                Some(Ty::Text)
+            }
             ExprKind::Call { .. } | ExprKind::Method { .. } => {
                 self.declared_result(e).or_else(|| self.fixed_ty(e))
             }
@@ -2397,35 +2829,52 @@ impl<'a> Ck<'a> {
     }
 
     /// A value is written into a list, a map or a record of type `holder`,
-    /// where what it holds is `want` (`None`: the checker does not know).
-    /// Through an `Any`, or with a value that is not proven to be a `want`,
-    /// what the holder's type says can stop being true: the program then
-    /// keeps every check.
-    fn written_into(
-        &mut self,
-        holder: &Ty,
-        want: Option<&Ty>,
-        value: &Expr,
-        vt: &Ty,
-        set: bool,
-        at: usize,
-    ) {
-        let fits = |w: &Ty| {
-            if set {
-                self.proven_value(value, vt, w)
-            } else {
-                self.trusted(value)
-                    &&
-                    // `xs[i] += v`: the sum of two proven numbers or texts.
-                    !matches!(strip_opt(w), Ty::Sized(_))
-            }
+    /// where what it holds is `want` (`None`: the checker does not know). One that is
+    /// not proven to be a `want` is tested before it is there. Where no test tells, or
+    /// nobody wrote the holder's type, or it is an `Any`, what that type says can stop
+    /// being true: the program then keeps every check.
+    fn written_into(&mut self, holder: &Ty, want: Option<&Ty>, value: &Expr, vt: &Ty, to: To) {
+        let fits = |w: &Ty| match to.by {
+            None => self.proven_value(value, vt, w),
+            Some(by) => self.stays_a(w, by, value, vt),
         };
         let fine = match any_within(holder) {
             false => want.is_some_and(fits),
-            true => self.only_here(at) && want.is_some_and(|w| *w == Ty::Any || fits(w)),
+            true => self.only_here(to.at) && want.is_some_and(|w| *w == Ty::Any || fits(w)),
         };
-        if !fine {
-            self.unsafe_at.push(at);
+        let want = want.filter(|w| told(w));
+        let by = want.map_or(By::Set, |w| By::of(to.by, w));
+        let set = |ck: &mut Self, w: &Ty, how: Test| {
+            let what = (w, to.shown.as_str());
+            let text = to.text.as_deref();
+            text.is_some_and(|text| ck.test_then_set((text, by), what, to.at, value, how))
+        };
+        if fine {
+            if let Some(w) = want {
+                if !set(self, w, Test::Audit) && to.by.is_none() {
+                    self.proven_in(value, w, &to.shown);
+                }
+            }
+            return;
+        }
+        let tested = match want.filter(|_| to.said && !any_within(holder)) {
+            Some(w) => {
+                // What `op=` works out can only be tested in a statement of its own. But
+                // a whole number stays one if what is added is one.
+                let held = strip_opt(w);
+                let by_operand = match (by, &held) {
+                    (By::Set, _) => Some(w),
+                    (By::Operand(_), _) | (By::Result(BinOp::Mul), Ty::Float) => Some(&held),
+                    (By::Result(op), Ty::Int) if op != BinOp::Div => Some(&held),
+                    _ => None,
+                };
+                set(self, w, Test::Real)
+                    || by_operand.is_some_and(|w| self.check_at(value, w, &to.shown, false))
+            }
+            None => false,
+        };
+        if !tested {
+            self.unsafe_at.push(to.at);
         }
     }
 
@@ -3529,6 +3978,7 @@ impl<'a> Ck<'a> {
                     ty,
                     mutable,
                     annotated,
+                    said: annotated,
                     konst: None,
                     decl: 0,
                     narrowed: false,
@@ -4335,7 +4785,9 @@ impl<'a> Ck<'a> {
                 // A copy record bound from a place is a copy (#22 D3 (i)).
                 let given = self.unwrap_check(value).map(|(i, _)| i).unwrap_or(value);
                 self.copy_out(given, &ty);
+                let said = annotated || !*mutable && self.said(given);
                 self.define(name, ty, *mutable, annotated);
+                self.set_all(name, |v| v.said = said);
                 if *mutable && !annotated {
                     self.seed(name, *span);
                 }
@@ -4618,8 +5070,10 @@ impl<'a> Ck<'a> {
                     Ty::Text | Ty::Path => Ty::Text,
                     _ => Ty::Any,
                 };
+                let said = self.said(iter) && !writes.contains(var);
                 self.scopes.push(HashMap::new());
                 self.define(var, el.clone(), true, false);
+                self.set_all(var, |v| v.said = said);
                 if unseen || !self.trusted(iter) {
                     self.doubt(var);
                 }
@@ -4708,7 +5162,9 @@ impl<'a> Ck<'a> {
                 self.scopes.pop();
             }
             Stmt::Expr(e) => {
+                self.alone_at = Some((e.span.start, e.span.end));
                 self.infer(e);
+                self.alone_at = None;
             }
         }
     }
@@ -4913,28 +5369,13 @@ impl<'a> Ck<'a> {
                         );
                     }
                 }
-                if op != AssignOp::Set {
-                    let bop = match op {
-                        AssignOp::Add => BinOp::Add,
-                        AssignOp::Sub => BinOp::Sub,
-                        AssignOp::Mul => BinOp::Mul,
-                        _ => BinOp::Div,
-                    };
-                    self.operator_fits(bop, &strip_opt(&var.ty), &vt, span);
+                let by = op.computes();
+                if let Some(by) = by {
+                    self.operator_fits(by, &strip_opt(&var.ty), &vt, span);
                 }
-                let new = if op == AssignOp::Set {
-                    vt.clone()
-                } else {
-                    arith(
-                        match op {
-                            AssignOp::Add => BinOp::Add,
-                            AssignOp::Sub => BinOp::Sub,
-                            AssignOp::Mul => BinOp::Mul,
-                            _ => BinOp::Div,
-                        },
-                        &var.declared,
-                        &vt,
-                    )
+                let new = match by {
+                    None => vt.clone(),
+                    Some(by) => arith(by, &var.declared, &vt),
                 };
                 if var.annotated {
                     let d = var.declared.clone();
@@ -4944,13 +5385,13 @@ impl<'a> Ck<'a> {
                         self.expect(value, &vt, &d, "E1201", hint);
                     }
                     // A typed `roll` is a boundary each time it is set: a value
-                    // the checker cannot see, or a sized number's arithmetic,
-                    // is checked as the statement ends.
-                    let unseen = op == AssignOp::Set && matches!(vt, Ty::Any);
-                    let proven = if op == AssignOp::Set {
-                        self.proven_value(value, &vt, &d)
-                    } else {
-                        self.trusted(value)
+                    // the checker cannot see, or a sized number's arithmetic, is
+                    // checked before the name has it. (Behind that was too late: in
+                    // a `try` the error is caught, and the name was read on.)
+                    let unseen = by.is_some() || matches!(vt, Ty::Any);
+                    let proven = match by {
+                        None => self.proven_value(value, &vt, &d),
+                        Some(by) => self.stays_a(&d, by, value, &vt),
                     };
                     let checked = crate::lower::ty::checks(&d);
                     if names_a_parameter(&d) && !proven {
@@ -4958,40 +5399,35 @@ impl<'a> Ck<'a> {
                         self.doubt(n);
                         self.unsafe_at.push(value.span.start);
                     }
-                    if matches!(d, Ty::Sized(_)) || (unseen && checked && !proven) {
-                        let by = |guard: String| Resolution::Insert {
-                            at: value.span.end,
-                            text: format!("; {guard}"),
-                        };
-                        let whole = by(self.whole_guard(n, &d, n));
-                        self.audit.push(whole.clone());
-                        self.elide.push(whole);
-                        let named = crate::lower::guard_with(n, &d, n, self.quick);
-                        self.kept.push(by(named));
-                    } else if unseen && checked {
-                        // An `Any` by its type, and proven by its shape
-                        // (`(v - low) / BASE`): the check is written only
-                        // where every check stays, and the audit keeps it.
-                        let text = format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
-                        self.audit.push(Resolution::Insert {
-                            at: value.span.end,
-                            text: text.replace("_cg_why(", "_cg_left_out("),
-                        });
-                        self.kept.push(Resolution::Insert {
-                            at: value.span.end,
-                            text,
-                        });
-                    } else if checked && !proven {
-                        // Not an `Any`, and not proven either: the name
-                        // stays proven by a check that goes in with the
-                        // edits that take the other checks out.
-                        let text = format!("; {}", self.whole_guard(n, &d, n));
-                        let check = Resolution::Insert {
-                            at: value.span.end,
-                            text,
-                        };
-                        self.audit.push(check.clone());
-                        self.elide.push(check);
+                    let to = (n.as_str(), By::of(by, &d));
+                    let shown = match to.1 {
+                        By::Operand(_) => format!("what goes into `{n}`"),
+                        _ => n.clone(),
+                    };
+                    if matches!(d, Ty::Sized(_)) || checked && !proven {
+                        if !self.test_then_set(to, (&d, &shown), span.start, value, Test::Real) {
+                            // It can't be written in front: nothing is believed.
+                            self.unsafe_at.push(value.span.start);
+                            let text =
+                                format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
+                            self.kept.push(Resolution::Insert {
+                                at: value.span.end,
+                                text,
+                            });
+                        }
+                    } else if checked {
+                        // Proven: by its shape (`(v - low) / BASE`), if its type is
+                        // an `Any`. Then the check is written where every check
+                        // stays. The audit keeps it.
+                        self.test_then_set(to, (&d, &shown), span.start, value, Test::Audit);
+                        if unseen && by.is_none() {
+                            let text =
+                                format!("; {}", crate::lower::guard_with(n, &d, n, self.quick));
+                            self.kept.push(Resolution::Insert {
+                                at: value.span.end,
+                                text,
+                            });
+                        }
                     }
                     // a value that is certainly not null narrows a `T?`
                     // (`x += 1` on an x that was not null leaves it so.)
@@ -5068,14 +5504,15 @@ impl<'a> Ck<'a> {
                         Ty::List(el) | Ty::Map(el) => Some((**el).clone()),
                         _ => None,
                     };
-                    self.written_into(
-                        &holder,
-                        want.as_ref(),
-                        value,
-                        &vt,
-                        op == AssignOp::Set,
-                        object.span.start,
-                    );
+                    let to = self.plain_text(object).zip(self.plain_text(index));
+                    let to = To {
+                        text: to.map(|(object, index)| format!("{object}[{index}]")),
+                        said: self.said(object),
+                        shown: self.shown_into(object),
+                        at: object.span.start,
+                        by: op.computes(),
+                    };
+                    self.written_into(&holder, want.as_ref(), value, &vt, to);
                 }
                 if op == AssignOp::Set {
                     if let Ty::List(el) | Ty::Map(el) = strip_opt(&ot) {
@@ -5129,14 +5566,18 @@ impl<'a> Ck<'a> {
                         }),
                         _ => None,
                     };
-                    self.written_into(
-                        &holder,
-                        want.as_ref(),
-                        value,
-                        &vt,
-                        op == AssignOp::Set,
-                        object.span.start,
-                    );
+                    let whole =
+                        path(object).map(|object| format!("what goes into `{object}.{name}`"));
+                    let to = To {
+                        text: self
+                            .plain_text(object)
+                            .map(|object| format!("{object}.{name}")),
+                        said: matches!(holder, Ty::Record(..)) || self.said(object),
+                        shown: whole.unwrap_or_else(|| self.shown_into(object)),
+                        at: object.span.start,
+                        by: op.computes(),
+                    };
+                    self.written_into(&holder, want.as_ref(), value, &vt, to);
                 }
                 if let (Ty::Map(el), AssignOp::Set) = (strip_opt(&ot), op) {
                     // `m.k = v` sets a key of a map.
@@ -5462,9 +5903,11 @@ impl<'a> Ck<'a> {
                         .and_then(|d| d.get(i).cloned().flatten())
                         .or_else(|| wanted.as_ref().and_then(|w| w.get(i).cloned().flatten()));
                     let annotated = t.is_some();
+                    let said = declared.is_some_and(|d| matches!(d.get(i), Some(Some(_))));
                     let t = t.unwrap_or(Ty::Any);
                     ptys.push(t.clone());
                     self.define(p, t, true, annotated);
+                    self.set_all(p, |v| v.said = said);
                     // Whoever calls the function value hands it this: a value
                     // proven to be of the type, or anything.
                     let handed = proven.as_ref().and_then(|ps| ps.get(i));
@@ -5745,6 +6188,7 @@ impl<'a> Ck<'a> {
         mut binds: HashMap<String, Ty>,
     ) -> Ty {
         let soft = self.soft.take();
+        let into = self.into.take();
         let honest = std::mem::take(&mut self.honest);
         let with_items = std::mem::take(&mut self.with_items);
         let honest = |i: usize| with_items || honest.get(i).copied().unwrap_or(false);
@@ -5868,10 +6312,23 @@ impl<'a> Ck<'a> {
                     Ty::ListView(of) if many => **of == Ty::Any,
                     p => *p == Ty::Any,
                 };
-                if held && !anything && !self.proven_value(&args[i], t, &p) {
-                    // `xs.push(v)` with a `v` that is not proven to be what
-                    // the list holds.
-                    self.unsafe_at.push(args[i].span.start);
+                if held && !anything {
+                    let shown = into.as_ref().map_or("what goes in", |to| to.shown.as_str());
+                    if self.proven_value(&args[i], t, &p) {
+                        self.proven_in(&args[i], &p, shown);
+                    } else {
+                        // `xs.push(v)` with a `v` that is not proven to be what the
+                        // list holds: tested before it is in, if somebody said what
+                        // that is and a test can tell.
+                        let said = into.as_ref().filter(|to| to.said && told(&p));
+                        let tested = said.is_some_and(|to| {
+                            i + 1 == args.len() && self.test_then_call(to, args, span, (&p, shown))
+                                || self.check_at(&args[i], &p, shown, false)
+                        });
+                        if !tested {
+                            self.unsafe_at.push(args[i].span.start);
+                        }
+                    }
                 }
                 if held && !fits_d(t, &p, fresh_depth(&args[i])) && self.widen_soft(&soft, t) {
                     continue;
@@ -6135,6 +6592,7 @@ impl<'a> Ck<'a> {
                 if name == "_cg_show" && args.len() == 1 {
                     let t = self.infer(&args[0]);
                     self.keyed_show(&args[0], &t);
+                    self.shown_plainly(callee, &args[0], &t, span);
                     return Ty::Text;
                 }
                 if name == "_cg_try" && args.len() == 1 {
@@ -7166,6 +7624,7 @@ impl<'a> Ck<'a> {
     fn method(&mut self, receiver: &Expr, name: &str, args: &[Expr], safe: bool, span: Span) -> Ty {
         let prog = self.prog;
         self.given.remove(&(span.start, span.end));
+        let alone = self.alone_at.take() == Some((span.start, span.end));
         // `fs.size(p)`: a stdlib module call
         if let ExprKind::Ident(m) = &receiver.kind {
             if self.find_var(m).is_none() && stdlib::is_module(m) {
@@ -7294,6 +7753,16 @@ impl<'a> Ck<'a> {
                 self.unsafe_at.push(receiver.span.start);
             }
             self.soft = self.soft_target(receiver);
+            let alone = alone && !safe;
+            self.into = Some(Into {
+                shown: self.shown_into(receiver),
+                said: self.said(receiver),
+                text: self
+                    .plain_text(receiver)
+                    .filter(|_| alone)
+                    .map(str::to_string),
+                name: matches!(receiver.kind, ExprKind::Ident(_)),
+            });
             self.with_items = matches!(recv, Ty::List(_) | Ty::ListView(_))
                 && CALLS_WITH_ITEMS.contains(&name)
                 && self.trusted(receiver);
@@ -7318,6 +7787,14 @@ impl<'a> Ck<'a> {
             if candidates.is_empty() {
                 for a in args {
                     self.infer(a);
+                }
+                let record = matches!(recv, Ty::Record(..) | Ty::Enum(..)) && !any_within(&recv);
+                if name == "copy" && args.is_empty() && !safe && record {
+                    // cig's copy of a map has the same keys with the same values. (Its
+                    // type stays an `Any`: a copy may be given a key more.)
+                    if self.trusted(receiver) && !self.may_hold(receiver, name) {
+                        self.given.insert((span.start, span.end), recv.clone());
+                    }
                 }
                 // A method a built-in type does not have stops the program
                 // when it runs (cig's E404), so it is said here. What cig has
