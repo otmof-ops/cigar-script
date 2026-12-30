@@ -101,9 +101,9 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       # Ten thousand random well-typed programs, where a run by hand makes 300 (#22).
-      # Most of this step runs programs on the pinned cig, so it's built with one level of
-      # optimization: unoptimized, two test files took 19 of its 23 minutes. Debug assertions
-      # and overflow checks stay on.
+      # cig is built optimized for the tests already (Cargo.toml). The checker itself wasn't,
+      # and it goes through all of those programs: two test files took 19 of 23 minutes. So
+      # it gets one level of optimization here. Debug assertions and overflow checks stay on.
       - name: cargo test
         env:
           CIGAR_WELL_TYPED_COUNT: "10000"
