@@ -26,7 +26,7 @@ jobs:
       prepare: |
         set -eu
         git init -q ../CigScript
-        git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script c816e0208e6f6d4fe4f02c9ea23e2bb273054fd0
+        git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script d6e62d9ae57d146a689ae0b5ba8f1625a995e1ce
         git -C ../CigScript checkout -q FETCH_HEAD
         cargo build --release --locked --bin cigar
         echo "$PWD/target/release" >> "$GITHUB_PATH"
