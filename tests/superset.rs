@@ -9,18 +9,30 @@
 mod common;
 
 use cigarscript::features::Strength;
+use cigscript::diagnostics::Diagnostic;
 use common::{as_cig, as_cigar, cigscript_corpus, cigscript_result, cigscript_src, fingerprints};
-
-/// Files that use a reserved CigarScript word as an ordinary name. Each
-/// is expected to get an E1101 or E1102 naming that word when checked
-/// as `.cigar`. In v1.18.0 of CigScript, the reserved words appear only
-/// inside comments in the corpus, so the list is empty. When a future
-/// cig release uses one of these as a real identifier, add the file
-/// name and the word here.
-const RESERVED_WORD_FILES: &[(&str, &str)] = &[];
 
 /// The errors turning a file up to full may add: the ownership rules.
 const OWNERSHIP: &[&str] = &["E1501", "E1502", "E1503"];
+
+/// The errors that a mild file was told of. A name that shadows a keyword is
+/// a warning there (`W1234`), which says at what strength the word is
+/// reserved. From that one on it's an error at the same place (`E1105`), one
+/// line further down behind the declaration, and there is no other `E1105`.
+fn reserved_at(
+    strength: Strength,
+    warnings: &[Diagnostic],
+) -> Vec<(String, String, Option<u32>, Option<u32>)> {
+    let is_told = |d: &&Diagnostic| {
+        let at_medium = d.message.ends_with("goes to medium");
+        d.code == "W1234" && (at_medium || strength == Strength::Full)
+    };
+    let told: Vec<Diagnostic> = warnings.iter().filter(is_told).cloned().collect();
+    fingerprints(&told)
+        .into_iter()
+        .map(|(_, kind, line, col)| ("E1105".to_string(), kind, line.map(|l| l + 1), col))
+        .collect()
+}
 
 fn print_skip(reason: &str) {
     eprintln!("note: skipping; {reason}");
@@ -79,8 +91,6 @@ fn as_cigar_mild_matches_cig() {
         print_skip("the checkout has no .cig files");
         return;
     }
-    let reserved: std::collections::HashMap<&str, &str> =
-        RESERVED_WORD_FILES.iter().copied().collect();
     let mut diffs: Vec<String> = Vec::new();
     for path in &scripts {
         let source = match std::fs::read_to_string(path) {
@@ -90,24 +100,7 @@ fn as_cigar_mild_matches_cig() {
                 continue;
             }
         };
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
         let checked = as_cigar(&source, None);
-        if let Some(word) = reserved.get(name.as_str()) {
-            // Expected: at least one E1101 or E1102 whose message mentions the word.
-            let hits: Vec<_> = checked
-                .errors
-                .iter()
-                .filter(|d| (d.code == "E1101" || d.code == "E1102") && d.message.contains(word))
-                .collect();
-            if hits.is_empty() {
-                diffs.push(format!(
-                    "{}: expected E1101/E1102 naming `{word}`, got {:?}",
-                    path.display(),
-                    fingerprints(&checked.errors)
-                ));
-            }
-            continue;
-        }
         let (cig_errors, _) = cigscript_result(&source);
         let left = fingerprints(&cig_errors);
         let right = fingerprints(&checked.errors);
@@ -132,8 +125,6 @@ fn turning_up_is_additive() {
         print_skip("the checkout has no .cig files");
         return;
     }
-    let reserved: std::collections::HashSet<&str> =
-        RESERVED_WORD_FILES.iter().map(|(n, _)| *n).collect();
     let mut diffs: Vec<String> = Vec::new();
     for path in &scripts {
         let source = match std::fs::read_to_string(path) {
@@ -143,20 +134,18 @@ fn turning_up_is_additive() {
                 continue;
             }
         };
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
-        if reserved.contains(name.as_str()) {
-            continue;
-        }
         let mild = as_cigar(&source, None);
         // Account for the one-line shift in position.
-        let expected: Vec<_> = fingerprints(&mild.errors)
+        let errors: Vec<_> = fingerprints(&mild.errors)
             .into_iter()
             .map(|(code, kind, line, col)| (code, kind, line.map(|l| l + 1), col))
             .collect();
         // Medium adds D2 (#22, rule (a)): writing through a
         // `stick` is `E1215`. No other new errors come from turning up to
         // medium: the mild file's errors stay the same, plus the D2 ones.
+        // And a name that the mild file was told will be a keyword is one now.
         let medium = Strength::Medium;
+        let expected = [errors.clone(), reserved_at(medium, &mild.warnings)].concat();
         let got = fingerprints(&as_cigar(&format!("strength {medium}\n{source}"), None).errors);
         let lost: Vec<_> = expected.iter().filter(|f| !got.contains(f)).collect();
         let foreign_medium: Vec<_> = got
@@ -176,6 +165,7 @@ fn turning_up_is_additive() {
         // that a parameter has no type, or that a `stick` was mutated.
         // A `.cig` file itself never gets any of these.
         let full = Strength::Full;
+        let expected = [errors, reserved_at(full, &mild.warnings)].concat();
         let got = fingerprints(&as_cigar(&format!("strength {full}\n{source}"), None).errors);
         let lost: Vec<_> = expected.iter().filter(|f| !got.contains(f)).collect();
         let foreign: Vec<_> = got
