@@ -76,7 +76,7 @@ jobs:
         run: |
           # The commit Cargo.toml pins: one that is not a tag is fetched by its name.
           git init -q ../CigScript
-          git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script 12338899224960b022f4c88604fe30ab0269a975
+          git -C ../CigScript fetch -q --depth 1 https://github.com/otmof-ops/cig-script 1074d391bb087a2a9db939cf51b730f9bc4adfb0
           git -C ../CigScript checkout -q FETCH_HEAD
 
       - name: Install Rust (pinned by rust-toolchain.toml)
