@@ -11,6 +11,11 @@ project follows semantic versioning.
 - **`t.slice(i, null)` is no error any more.** In cig `null` is a slice's end, as if nothing
   stood there, for a text and for a list. CigarScript's checker wanted an `Int` and said
   `E1209`. An `Int?` goes there now.
+- **A map of unlike values next to one of texts is no map of texts.** In
+  `[{a: "x", b: [1]}, {a: "y"}]` the second map's type stood for both, so `m.b.sum()` was
+  "`Text` has no method `sum`" (`E1313`). Where two types fit each other, each item has what
+  both say now, and `Any` where one of them does.
+- **`xs.zip(ys)` takes any list for `ys`.** It only reads that one, and wanted a `List<Any>`.
 - **What goes into something typed is tested right there, and nothing else keeps a
   check for it** (otmof-ops/cig-script#388, decision record 0005). One value that
   the checker couldn't prove, put into a typed list, map or field, kept every check
