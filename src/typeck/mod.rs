@@ -1130,9 +1130,41 @@ fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::Null, Ty::Any) | (Ty::Any, Ty::Null) => Ty::Any,
         (Ty::Null, t) | (t, Ty::Null) => Ty::Opt(Box::new(t.clone())),
         (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
-        _ if fits(a, b, true) => b.clone(),
-        _ if fits(b, a, true) => a.clone(),
-        _ => Ty::Any,
+        _ => match (fits(a, b, true), fits(b, a, true)) {
+            (true, true) => says_less(a, b),
+            (true, false) => b.clone(),
+            (false, true) => a.clone(),
+            (false, false) => Ty::Any,
+        },
+    }
+}
+
+/// Of two types that fit each other, `Any` wherever either has it. A `Map<Any>` fits a
+/// `Map<Text>` as well as the other way, and `[{a: "x", b: [1]}, {a: "y"}]` is no list of maps
+/// of texts.
+fn says_less(a: &Ty, b: &Ty) -> Ty {
+    use Ty::*;
+    let of = |x: &Ty, y: &Ty| Box::new(says_less(x, y));
+    let all = |xs: &[Ty], ys: &[Ty]| xs.iter().zip(ys).map(|(x, y)| says_less(x, y)).collect();
+    match (a, b) {
+        (Any, _) | (_, Any) => Any,
+        (List(x), List(y)) => List(of(x, y)),
+        (ListView(x), ListView(y)) => ListView(of(x, y)),
+        (Map(x), Map(y)) => Map(of(x, y)),
+        (Set(x), Set(y)) => Set(of(x, y)),
+        (Channel(x), Channel(y)) => Channel(of(x, y)),
+        (Opt(x), Opt(y)) => match says_less(x, y) {
+            Any => Any,
+            t => Opt(Box::new(t)),
+        },
+        (KeyMap(k, v), KeyMap(l, w)) => KeyMap(of(k, l), of(v, w)),
+        (Record(n, xs), Record(m, ys)) if n == m && xs.len() == ys.len() => {
+            Record(n.clone(), all(xs, ys))
+        }
+        (Enum(n, xs), Enum(m, ys)) if n == m && xs.len() == ys.len() => {
+            Enum(n.clone(), all(xs, ys))
+        }
+        _ => b.clone(),
     }
 }
 
@@ -8419,6 +8451,30 @@ mod tests {
             name: n.into(),
             ty: t,
             mode: types::Mode::Shared,
+        }
+    }
+
+    #[test]
+    fn a_map_of_unlike_values_is_not_one_of_texts() {
+        let map = |t: Ty| Ty::Map(Box::new(t));
+        let opt = |t: Ty| Ty::Opt(Box::new(t));
+        // Whichever comes first.
+        for (a, b, both) in [
+            (map(Ty::Any), map(Ty::Text), map(Ty::Any)),
+            (map(map(Ty::Any)), map(map(Ty::Int)), map(map(Ty::Any))),
+            (opt(map(Ty::Text)), opt(map(Ty::Any)), opt(map(Ty::Any))),
+            (map(Ty::Int), map(Ty::Float), map(Ty::Float)),
+            (map(Ty::Int), map(Ty::Text), Ty::Any),
+        ] {
+            assert_eq!(join(&a, &b), both);
+            assert_eq!(join(&b, &a), both);
+        }
+        for src in [
+            "for m in [{a: \"x\", b: [1]}, {a: \"y\"}] { if m.has(\"b\") { exhale m.b.sum() } }\n",
+            "stick all = {x: {type: \"list\", of: [1]}, y: {type: \"text\"}}\nexhale all.x.of.sum()\n",
+            "exhale [\"a\"].zip([1])\n",
+        ] {
+            assert_eq!(codes(&run(src, &types::Program::default())), [""; 0], "{src}");
         }
     }
 
