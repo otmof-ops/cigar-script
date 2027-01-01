@@ -8,6 +8,9 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`t.slice(i, null)` is no error any more.** In cig `null` is a slice's end, as if nothing
+  stood there, for a text and for a list. CigarScript's checker wanted an `Int` and said
+  `E1209`. An `Int?` goes there now.
 - **What goes into something typed is tested right there, and nothing else keeps a
   check for it** (otmof-ops/cig-script#388, decision record 0005). One value that
   the checker couldn't prove, put into a typed list, map or field, kept every check
