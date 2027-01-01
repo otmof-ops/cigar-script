@@ -25,7 +25,7 @@ path = "src/bin/cigar-lsp.rs"
 # CigScript, at the commit of its main that cig-compile pins, named the same
 # way (`rev`), so that a build of cig-compile with this crate in it holds one
 # cig. The two pins move together, and a release of cig makes both a tag again.
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "fd400d5452487a470d3ee68d1da142b9cb752ec7" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "29ac7a385a91ebd38193f1ffdc546dec0ae6b6fa" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 
