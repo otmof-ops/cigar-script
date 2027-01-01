@@ -344,7 +344,8 @@ fn text_method(name: &str) -> Option<Sig> {
         "replace" => sig(vec![Ty::Text, Ty::Text], 0, t),
         // the char index, or -1
         "find" => sig(vec![t], 0, Ty::Int),
-        "slice" => sig(vec![Ty::Int, Ty::Int], 1, t),
+        // `null` is its end, as if nothing stood there
+        "slice" => sig(vec![Ty::Int, opt(Ty::Int)], 1, t),
         "repeat" => sig(vec![Ty::Int], 0, t),
         "pad_left" | "pad_right" => sig(vec![Ty::Int, Ty::Text], 1, t),
         "is_empty" => sig(vec![], 0, Ty::Bool),
@@ -375,7 +376,7 @@ fn list_method(name: &str) -> Option<Sig> {
         "remove" => gens(T, sig(vec![Ty::Int], 0, t())),
         // (index, default?): the default may be any type
         "get" => gens(T, sig(vec![Ty::Int, ANY], 1, ANY)),
-        "slice" => gens(T, sig(vec![Ty::Int, Ty::Int], 1, lt())),
+        "slice" => gens(T, sig(vec![Ty::Int, opt(Ty::Int)], 1, lt())),
         "contains" => gens(T, sig(vec![ANY], 0, Ty::Bool)),
         "map" => gens(TU, sig(vec![fun(vec![t()], p("U"))], 0, list(p("U")))),
         "filter" => gens(T, sig(vec![fun(vec![t()], ANY)], 0, lt())),
@@ -751,5 +752,11 @@ mod tests {
         assert_eq!(s.ret, Ty::Opt(Box::new(Ty::Param("V".into()))));
         let s = function(None, "range").unwrap();
         assert_eq!((s.params.len(), s.optional), (3, 2));
+        // `t.slice(i, null)` goes to its end, in cig and so here.
+        for of in [Ty::Text, Ty::List(Box::new(Ty::Int))] {
+            let s = method(&of, "slice").unwrap();
+            assert_eq!(s.params, [Ty::Int, Ty::Opt(Box::new(Ty::Int))]);
+            assert_eq!(s.optional, 1);
+        }
     }
 }
