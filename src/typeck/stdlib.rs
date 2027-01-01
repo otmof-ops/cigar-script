@@ -395,7 +395,11 @@ fn list_method(name: &str) -> Option<Sig> {
         "flatten" => gens(T, sig(vec![], 0, list(ANY))),
         // Int or Float; min and max of an empty list
         "sum" | "min" | "max" => gens(T, sig(vec![], 0, ANY)),
-        "zip" => gens(T, sig(vec![list(ANY)], 0, list(list(ANY)))),
+        // it only reads the other one
+        "zip" => gens(
+            T,
+            sig(vec![Ty::ListView(Box::new(ANY))], 0, list(list(ANY))),
+        ),
         "enumerate" => gens(T, sig(vec![], 0, list(list(ANY)))),
         "chunks" => gens(T, sig(vec![Ty::Int], 0, list(lt()))),
         "repeat" => gens(T, sig(vec![Ty::Int], 0, lt())),
